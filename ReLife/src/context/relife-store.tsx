@@ -13,7 +13,6 @@ import {
   getDoc,
   limit,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -458,6 +457,7 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
     accountType?: AccountType;
     customName?: string;
   } | null>(null);
+  const signInInProgressRef = useRef(false);
 
   // Track savedEntry IDs already written to Firestore so upserts know create vs update
   const savedEntryIdsRef = useRef<Set<string>>(new Set());
@@ -509,6 +509,12 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
       }
 
       const uid = fbUser.uid;
+      if (signInInProgressRef.current) {
+        setAuthReady(true);
+        setDbLoaded(true);
+        return;
+      }
+
       const userDocRef = doc(db, 'users', uid);
       const privateDocRef = doc(db, 'users', uid, 'private', 'info');
       const pendingMeta = pendingSignInMetaRef.current;
@@ -623,7 +629,7 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
     const savedPath = `users/${uid}/savedEntries`;
     const savedQ = query(
       collection(db, 'users', uid, 'savedEntries'),
-      orderBy('updatedAt', 'desc'),
+      where('ownerUid', '==', uid),
       limit(50)
     );
     const unsubSaved = onSnapshot(
@@ -655,7 +661,7 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
           });
         });
         savedEntryIdsRef.current = ids;
-        setSavedHistory(list);
+        setSavedHistory(list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, savedPath);
@@ -913,6 +919,7 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
         accountType: options?.accountType,
         customName: options?.customName,
       };
+      signInInProgressRef.current = true;
       try {
         const cred = await signInWithPopup(auth, googleProvider);
         const fbUser = cred.user;
@@ -938,6 +945,16 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
             await updateDoc(userDocRef, {
               name: nextName,
               accountType: nextAccountType,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          const privSnap = await getDoc(privateDocRef);
+          if (!privSnap.exists() && fbUser.email) {
+            await setDoc(privateDocRef, {
+              uid,
+              email: sanitizeString(fbUser.email, BLUEPRINT_LIMITS.emailMax),
+              createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
           }
@@ -995,9 +1012,35 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
         }
         return { ok: true, user: resolvedUser };
       } catch (err) {
-        const msg =
+        console.error('[ReLife Auth] Google sign-in error:', err);
+        const code =
+          err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
+            ? err.code
+            : '';
+        let msg =
           err instanceof Error ? err.message : 'Google sign-in was cancelled or failed.';
+
+        if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+          msg = 'Sign-in popup was closed before completing. Please try again.';
+        } else if (code === 'auth/popup-blocked') {
+          msg =
+            'Your browser blocked the Google sign-in popup. Please allow popups for this site and try again.';
+        } else if (code === 'auth/unauthorized-domain') {
+          const host =
+            typeof window !== 'undefined' && window.location?.hostname
+              ? window.location.hostname
+              : 'this domain';
+          msg = `Domain "${host}" is not authorized in Firebase Authentication. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`;
+        } else if (code === 'auth/operation-not-allowed') {
+          msg =
+            'Google sign-in is not enabled in Firebase Authentication yet. Enable Google under Sign-in method in Firebase Console.';
+        } else if (code === 'auth/network-request-failed') {
+          msg = 'Network error while signing in with Google. Please check your connection and try again.';
+        }
+
         return { ok: false, error: msg };
+      } finally {
+        signInInProgressRef.current = false;
       }
     },
     []
