@@ -261,6 +261,24 @@ export interface AuthPromptOptions {
   onSuccess?: (user: AuthUser) => void;
 }
 
+export type GiveStep = 'snap' | 'report' | 'form';
+
+export interface GiveDraftState {
+  activeDraftId: string | null;
+  editingItemId: string | null;
+  photoUri: string | null;
+  photoBase64: string | null;
+  photoMimeType: string;
+  analysisReport: ItemAnalysisResult | null;
+  activeReportTab: ItemIntent;
+  title: string;
+  category: ItemCategory;
+  condition: ItemCondition;
+  location: string;
+  clearByDeadline: string;
+  description: string;
+}
+
 interface ReLifeContextValue {
   dbLoaded: boolean;
   authReady: boolean;
@@ -285,11 +303,16 @@ interface ReLifeContextValue {
   savedHistory: SavedHistoryEntry[];
   autoSaveEnabled: boolean;
   setAutoSaveEnabled: (enabled: boolean) => void;
-  upsertSavedHistory: (input: SaveHistoryInput) => SavedHistoryEntry;
+  upsertSavedHistory: (input: SaveHistoryInput) => Promise<SavedHistoryEntry>;
   deleteSavedHistory: (id: string) => void;
   categoryRequests: CategoryItemRequest[];
   selectedIntent: ItemIntent;
   setSelectedIntent: (intent: ItemIntent) => void;
+  giveStep: GiveStep;
+  setGiveStep: (step: GiveStep) => void;
+  giveDraft: GiveDraftState;
+  patchGiveDraft: (patch: Partial<GiveDraftState>) => void;
+  resetGiveDraft: () => void;
   addItem: (input: AddItemInput) => { item: ReLifeItem; matchedOrgName: string | null };
   updateItem: (id: string, input: AddItemInput) => void;
   deleteItem: (id: string) => void;
@@ -409,21 +432,46 @@ function timestampToIso(value: unknown): string {
   return new Date().toISOString();
 }
 
+function sanitizePathReport(
+  intent: ItemIntent,
+  raw: ItemAnalysisResult['reports'][ItemIntent] | undefined,
+  isRecommended: boolean
+) {
+  const validSuitability = new Set(['Best Match', 'Good Option', 'Possible', 'Not Ideal']);
+  const suitability =
+    raw?.suitability && validSuitability.has(raw.suitability)
+      ? raw.suitability
+      : isRecommended
+        ? 'Best Match'
+        : 'Possible';
+  return {
+    intent,
+    suitability,
+    summary: sanitizeString(raw?.summary, 600) || `${intent} option evaluated by ReLife AI.`,
+    steps: Array.isArray(raw?.steps)
+      ? raw.steps.map((s) => sanitizeString(String(s), 300)).filter(Boolean).slice(0, 5)
+      : [],
+    impact: sanitizeString(raw?.impact, 400) || '',
+    safetyNote: sanitizeString(raw?.safetyNote, 400) || '',
+  };
+}
+
 function sanitizeReportForFirestore(report: ItemAnalysisResult | null | undefined) {
   if (!report) return undefined;
+  const rec = report.recommendedIntent;
   return {
     title: sanitizeString(report.title, BLUEPRINT_LIMITS.titleMax) || 'Pre-loved Item',
     category: report.category,
     condition: report.condition,
-    recommendedIntent: report.recommendedIntent,
+    recommendedIntent: rec,
     isGeneralWaste: Boolean(report.isGeneralWaste),
     disposalAdvice: sanitizeString(report.disposalAdvice, BLUEPRINT_LIMITS.disposalAdviceMax),
     description: sanitizeString(report.description, BLUEPRINT_LIMITS.descriptionMax),
     reports: {
-      Reuse: report.reports.Reuse,
-      Repair: report.reports.Repair,
-      Donate: report.reports.Donate,
-      Recycle: report.reports.Recycle,
+      Reuse: sanitizePathReport('Reuse', report.reports?.Reuse, rec === 'Reuse'),
+      Repair: sanitizePathReport('Repair', report.reports?.Repair, rec === 'Repair'),
+      Donate: sanitizePathReport('Donate', report.reports?.Donate, rec === 'Donate'),
+      Recycle: sanitizePathReport('Recycle', report.reports?.Recycle, rec === 'Recycle'),
     },
   };
 }
@@ -445,6 +493,45 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
   const [savedHistory, setSavedHistory] = useState<SavedHistoryEntry[]>([]);
   const [autoSaveEnabled, setAutoSaveEnabledState] = useState(true);
   const [selectedIntent, setSelectedIntent] = useState<ItemIntent>('Reuse');
+  const [giveStep, setGiveStep] = useState<GiveStep>('snap');
+  const [giveDraft, setGiveDraft] = useState<GiveDraftState>({
+    activeDraftId: null,
+    editingItemId: null,
+    photoUri: null,
+    photoBase64: null,
+    photoMimeType: 'image/jpeg',
+    analysisReport: null,
+    activeReportTab: 'Reuse',
+    title: '',
+    category: 'Furniture',
+    condition: 'Good',
+    location: '',
+    clearByDeadline: '',
+    description: '',
+  });
+
+  const patchGiveDraft = useCallback((patch: Partial<GiveDraftState>) => {
+    setGiveDraft((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const resetGiveDraft = useCallback(() => {
+    setGiveDraft({
+      activeDraftId: null,
+      editingItemId: null,
+      photoUri: null,
+      photoBase64: null,
+      photoMimeType: 'image/jpeg',
+      analysisReport: null,
+      activeReportTab: 'Reuse',
+      title: '',
+      category: 'Furniture',
+      condition: 'Good',
+      location: '',
+      clearByDeadline: '',
+      description: '',
+    });
+    setGiveStep('snap');
+  }, []);
 
   const [photoCache, setPhotoCache] = useState<Record<string, LocalPhotoCacheEntry>>({});
   const photoCacheRef = useRef<Record<string, LocalPhotoCacheEntry>>({});
@@ -1308,7 +1395,7 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
   );
 
   const upsertSavedHistory = useCallback(
-    (input: SaveHistoryInput): SavedHistoryEntry => {
+    async (input: SaveHistoryInput): Promise<SavedHistoryEntry> => {
       const entryId = input.id
         ? normalizeDocId(input.id, 'draft')
         : makeSafeDocId('draft');
@@ -1345,34 +1432,18 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
         updatedAt: new Date().toISOString(),
       };
 
+      setSavedHistory((prev) => {
+        const filtered = prev.filter((e) => e.id !== entryId);
+        return [localEntry, ...filtered];
+      });
+
       const uid = currentUser?.id;
       if (uid) {
+        const userDocRef = doc(db, 'users', uid);
         const ref = doc(db, 'users', uid, 'savedEntries', entryId);
-        const alreadyExists = savedEntryIdsRef.current.has(entryId);
-        if (alreadyExists) {
-          const updatePayload: Record<string, unknown> = {
-            title: cleanTitle,
-            category: input.category,
-            condition: input.condition,
-            intent: input.intent,
-            location: cleanLocation,
-            clearByDeadline: cleanDeadline ? cleanDeadline : deleteField(),
-            description: cleanDesc,
-            report: cleanReport ? cleanReport : deleteField(),
-            step: input.step,
-            savedMode: input.savedMode,
-            updatedAt: serverTimestamp(),
-          };
-          updateDoc(ref, updatePayload).catch((err) =>
-            handleFirestoreError(
-              err,
-              OperationType.UPDATE,
-              `users/${uid}/savedEntries/${entryId}`
-            )
-          );
-        } else {
-          savedEntryIdsRef.current.add(entryId);
-          const createPayload: Record<string, unknown> = {
+
+        const buildCreatePayload = (): Record<string, unknown> => {
+          const payload: Record<string, unknown> = {
             id: entryId,
             ownerUid: uid,
             title: cleanTitle,
@@ -1386,15 +1457,60 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
-          if (cleanDeadline) createPayload.clearByDeadline = cleanDeadline;
-          if (cleanReport) createPayload.report = cleanReport;
-          setDoc(ref, createPayload).catch((err) =>
-            handleFirestoreError(
-              err,
-              OperationType.CREATE,
-              `users/${uid}/savedEntries/${entryId}`
-            )
-          );
+          if (cleanDeadline) payload.clearByDeadline = cleanDeadline;
+          if (cleanReport) payload.report = cleanReport;
+          return payload;
+        };
+
+        const buildUpdatePayload = (): Record<string, unknown> => ({
+          title: cleanTitle,
+          category: input.category,
+          condition: input.condition,
+          intent: input.intent,
+          location: cleanLocation,
+          clearByDeadline: cleanDeadline ? cleanDeadline : deleteField(),
+          description: cleanDesc,
+          report: cleanReport ? cleanReport : deleteField(),
+          step: input.step,
+          savedMode: input.savedMode,
+          updatedAt: serverTimestamp(),
+        });
+
+        try {
+          // Ensure parent user doc exists (required by savedEntries create/update rules)
+          const userSnap = await getDoc(userDocRef);
+          if (!userSnap.exists()) {
+            const batch = writeBatch(db);
+            batch.set(userDocRef, {
+              uid,
+              name:
+                sanitizeString(currentUser.name, BLUEPRINT_LIMITS.userNameMax) || 'ReLife Member',
+              accountType: currentUser.accountType,
+              autoSaveEnabled: true,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            batch.set(doc(db, 'users', uid, 'private', 'info'), {
+              uid,
+              email: sanitizeString(
+                currentUser.email || `${uid}@relife.app`,
+                BLUEPRINT_LIMITS.emailMax
+              ),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            await batch.commit();
+          }
+
+          const existingSnap = await getDoc(ref);
+          if (existingSnap.exists()) {
+            await updateDoc(ref, buildUpdatePayload());
+          } else {
+            await setDoc(ref, buildCreatePayload());
+          }
+          savedEntryIdsRef.current.add(entryId);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.WRITE, `users/${uid}/savedEntries/${entryId}`);
         }
       }
 
@@ -1549,6 +1665,11 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
       categoryRequests,
       selectedIntent,
       setSelectedIntent,
+      giveStep,
+      setGiveStep,
+      giveDraft,
+      patchGiveDraft,
+      resetGiveDraft,
       addItem,
       updateItem,
       deleteItem,
@@ -1586,6 +1707,10 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
       deleteSavedHistory,
       categoryRequests,
       selectedIntent,
+      giveStep,
+      giveDraft,
+      patchGiveDraft,
+      resetGiveDraft,
       addItem,
       updateItem,
       deleteItem,

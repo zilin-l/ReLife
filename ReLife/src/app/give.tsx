@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -35,8 +36,6 @@ import {
   prepareImageForGemini,
 } from '@/services/gemini-analyser';
 import { openInGoogleMaps } from '@/utils/maps';
-
-type GiveStep = 'snap' | 'report' | 'form';
 
 const CATEGORIES: ItemCategory[] = [
   'Furniture',
@@ -96,6 +95,11 @@ export default function GiveScreen() {
     deleteSavedHistory,
     selectedIntent,
     setSelectedIntent,
+    giveStep,
+    setGiveStep,
+    giveDraft,
+    patchGiveDraft,
+    resetGiveDraft,
     openAuthModal,
     addItem,
     updateItem,
@@ -103,27 +107,67 @@ export default function GiveScreen() {
     updateRequestStatus,
   } = useReLifeStore();
 
-  const [tab, setTab] = useState<'publish' | 'history'>('publish');
-  const [step, setStep] = useState<GiveStep>('snap');
-  const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
-  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const router = useRouter();
+  const params = useLocalSearchParams<{ tab?: string }>();
+  const [localTab, setLocalTab] = useState<'publish' | 'history'>('publish');
+  const tab: 'publish' | 'history' =
+    params.tab === 'history'
+      ? 'history'
+      : params.tab === 'publish'
+        ? 'publish'
+        : localTab;
 
-  const [photoUri, setPhotoUri] = useState<string | null>(null);
-  const [photoBase64, setPhotoBase64] = useState<string | null>(null);
-  const [photoMimeType, setPhotoMimeType] = useState<string>('image/jpeg');
+  const setTab = (nextTab: 'publish' | 'history') => {
+    setLocalTab(nextTab);
+    if (params.tab) {
+      router.setParams({ tab: nextTab });
+    }
+  };
+
+  const step = giveStep;
+  const setStep = setGiveStep;
+  const {
+    activeDraftId,
+    editingItemId,
+    photoUri,
+    photoBase64,
+    photoMimeType,
+    analysisReport,
+    activeReportTab,
+    title,
+    category,
+    condition,
+    location,
+    clearByDeadline,
+    description,
+  } = giveDraft;
+
+  const setActiveDraftId = (v: string | null) => patchGiveDraft({ activeDraftId: v });
+  const setEditingItemId = (v: string | null) => patchGiveDraft({ editingItemId: v });
+  const setPhotoUri = (v: string | null) => patchGiveDraft({ photoUri: v });
+  const setPhotoBase64 = (v: string | null) => patchGiveDraft({ photoBase64: v });
+  const setPhotoMimeType = (v: string) => patchGiveDraft({ photoMimeType: v });
+  const setAnalysisReport = (v: ItemAnalysisResult | null) =>
+    patchGiveDraft({ analysisReport: v });
+  const setActiveReportTab = (v: ItemIntent) => patchGiveDraft({ activeReportTab: v });
+  const setTitle = (v: string) => patchGiveDraft({ title: v });
+  const setCategory = (v: ItemCategory) => patchGiveDraft({ category: v });
+  const setCondition = (v: ItemCondition) => patchGiveDraft({ condition: v });
+  const setLocation = (v: string) => patchGiveDraft({ location: v });
+  const setClearByDeadline = (v: string) => patchGiveDraft({ clearByDeadline: v });
+  const setDescription = (v: string) => patchGiveDraft({ description: v });
+
   const [isAnalysing, setIsAnalysing] = useState(false);
-
-  const [analysisReport, setAnalysisReport] = useState<ItemAnalysisResult | null>(null);
-  const [activeReportTab, setActiveReportTab] = useState<ItemIntent>('Reuse');
-
-  const [title, setTitle] = useState('');
-  const [category, setCategory] = useState<ItemCategory>('Furniture');
-  const [condition, setCondition] = useState<ItemCondition>('Good');
-  const [location, setLocation] = useState('');
-  const [clearByDeadline, setClearByDeadline] = useState('');
-  const [description, setDescription] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const draftContextKey = `${step}|${activeReportTab}|${selectedIntent}|${photoUri ?? ''}`;
+  const [savedDraftState, setSavedDraftState] = useState<{
+    msg: string;
+    key: string;
+  } | null>(null);
+  const savedDraftConfirm =
+    savedDraftState && savedDraftState.key === draftContextKey ? savedDraftState.msg : null;
 
   const deadlinePresets = getDeadlinePresets();
 
@@ -154,9 +198,9 @@ export default function GiveScreen() {
       lastAutoSavedSigRef.current = sig;
       const id = activeDraftId || `draft-${Date.now()}`;
       if (!activeDraftId) {
-        setActiveDraftId(id);
+        patchGiveDraft({ activeDraftId: id });
       }
-      upsertSavedHistory({
+      void upsertSavedHistory({
         id,
         title: title.trim() || analysisReport?.title || 'Untitled Item',
         category,
@@ -171,7 +215,7 @@ export default function GiveScreen() {
         report: analysisReport,
         step,
         savedMode: 'auto',
-      });
+      }).catch(() => {});
     }, 1500);
 
     return () => clearTimeout(timer);
@@ -193,6 +237,7 @@ export default function GiveScreen() {
     photoBase64,
     photoMimeType,
     analysisReport,
+    patchGiveDraft,
     upsertSavedHistory,
   ]);
 
@@ -214,7 +259,7 @@ export default function GiveScreen() {
       setStep('report');
 
       if (autoSaveEnabled && !result.isGeneralWaste) {
-        upsertSavedHistory({
+        void upsertSavedHistory({
           id: draftId,
           title: result.title,
           category: result.category,
@@ -229,7 +274,7 @@ export default function GiveScreen() {
           report: result,
           step: 'report',
           savedMode: 'auto',
-        });
+        }).catch(() => {});
       }
     } catch (err) {
       const message =
@@ -318,12 +363,13 @@ export default function GiveScreen() {
     if (
       analysisReport &&
       (analysisReport.isGeneralWaste ||
-        analysisReport.reports[activeReportTab].suitability === 'Not Ideal')
+        (activeReportTab === 'Donate' &&
+          analysisReport.reports[activeReportTab].suitability === 'Not Ideal'))
     ) {
       setError(
         analysisReport.isGeneralWaste
           ? 'This item is general waste and cannot be listed or processed here.'
-          : `This item is not suitable for ${activeReportTab}. Please choose a suitable option.`
+          : 'This item is not suitable for Donate. Try Repair, Reuse, or Recycle instead.'
       );
       return;
     }
@@ -333,17 +379,8 @@ export default function GiveScreen() {
   };
 
   const handleResetFlow = () => {
-    setActiveDraftId(null);
-    setEditingItemId(null);
-    setPhotoUri(null);
-    setPhotoBase64(null);
-    setAnalysisReport(null);
-    setTitle('');
-    setLocation('');
-    setClearByDeadline('');
-    setDescription('');
+    resetGiveDraft();
     setError(null);
-    setStep('snap');
   };
 
   const handleStartEditItem = (item: ReLifeItem) => {
@@ -369,26 +406,43 @@ export default function GiveScreen() {
     setTab('history');
   };
 
-  const handleSaveForLater = () => {
+  const handleSaveForLater = async () => {
+    if (savingDraft) return;
+    setSavingDraft(true);
+    setError(null);
+    setSavedDraftState(null);
     const id = activeDraftId || `draft-${Date.now()}`;
     setActiveDraftId(id);
-    const saved = upsertSavedHistory({
-      id,
-      title: title.trim() || analysisReport?.title || 'Untitled Item',
-      category,
-      condition,
-      intent: step === 'report' ? activeReportTab : selectedIntent,
-      location,
-      clearByDeadline: selectedIntent === 'Donate' ? clearByDeadline : undefined,
-      description,
-      photoUri: photoUri ?? undefined,
-      photoBase64: photoBase64 ?? undefined,
-      photoMimeType,
-      report: analysisReport,
-      step: step === 'report' ? 'report' : 'form',
-      savedMode: 'manual',
-    });
-    setBanner(`Saved "${saved.title}" to Saved & History.`);
+
+    try {
+      const saved = await upsertSavedHistory({
+        id,
+        title: title.trim() || analysisReport?.title || 'Untitled Item',
+        category,
+        condition,
+        intent: step === 'report' ? activeReportTab : selectedIntent,
+        location,
+        clearByDeadline: selectedIntent === 'Donate' ? clearByDeadline : undefined,
+        description,
+        photoUri: photoUri ?? undefined,
+        photoBase64: photoBase64 ?? undefined,
+        photoMimeType,
+        report: analysisReport,
+        step: step === 'report' ? 'report' : 'form',
+        savedMode: 'manual',
+      });
+      const msg = `Saved "${saved.title}" to Saved & History.`;
+      setBanner(msg);
+      setSavedDraftState({ msg, key: draftContextKey });
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? `Could not save to History: ${err.message}`
+          : 'Could not save this plan to History right now. Please try again.';
+      setError(msg);
+    } finally {
+      setSavingDraft(false);
+    }
   };
 
   const handleResumeSaved = (entry: SavedHistoryEntry) => {
@@ -718,18 +772,34 @@ export default function GiveScreen() {
               ) : null}
 
               {step === 'report' && analysisReport ? (
-                <ItemReportView
-                  photoUri={photoUri}
-                  report={analysisReport}
-                  activeTab={activeReportTab}
-                  isAnalysing={isAnalysing}
-                  autoSaveEnabled={autoSaveEnabled}
-                  onSelectTab={setActiveReportTab}
-                  onConfirmChoice={handleChoosePathAndContinue}
-                  onSaveForLater={handleSaveForLater}
-                  onSnapAnother={handleResetFlow}
-                  onReanalyse={handleReanalyse}
-                />
+                <>
+                  <ItemReportView
+                    photoUri={photoUri}
+                    report={analysisReport}
+                    activeTab={activeReportTab}
+                    isAnalysing={isAnalysing}
+                    autoSaveEnabled={autoSaveEnabled}
+                    onSelectTab={setActiveReportTab}
+                    onConfirmChoice={handleChoosePathAndContinue}
+                    onSaveForLater={() => void handleSaveForLater()}
+                    onSnapAnother={handleResetFlow}
+                    onReanalyse={handleReanalyse}
+                  />
+                  {savedDraftConfirm ? (
+                    <View style={styles.inlineSavedBox}>
+                      <Ionicons name="checkmark-circle" size={18} color={Palette.seaweed} />
+                      <Text style={styles.inlineSavedText}>{savedDraftConfirm}</Text>
+                      <Pressable
+                        onPress={() => setTab('history')}
+                        style={({ pressed }) => [
+                          styles.inlineHistoryBtn,
+                          pressed && styles.pressed,
+                        ]}>
+                        <Text style={styles.inlineHistoryBtnText}>View History &rarr;</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
+                </>
               ) : null}
 
               {step === 'form' ? (
@@ -851,11 +921,45 @@ export default function GiveScreen() {
                       ) : null}
 
                       <Pressable
-                        onPress={handleSaveForLater}
-                        style={({ pressed }) => [styles.submitBtn, pressed && styles.pressed]}>
-                        <Ionicons name="bookmark-outline" size={18} color={Palette.white} />
-                        <Text style={styles.submitBtnText}>Save Reuse Ideas to History</Text>
+                        onPress={() => void handleSaveForLater()}
+                        disabled={savingDraft}
+                        style={({ pressed }) => [
+                          styles.submitBtn,
+                          savingDraft && { opacity: 0.7 },
+                          pressed && styles.pressed,
+                        ]}>
+                        {savingDraft ? (
+                          <ActivityIndicator size="small" color={Palette.white} />
+                        ) : (
+                          <Ionicons
+                            name={savedDraftConfirm ? 'checkmark-circle' : 'bookmark-outline'}
+                            size={18}
+                            color={Palette.white}
+                          />
+                        )}
+                        <Text style={styles.submitBtnText}>
+                          {savingDraft
+                            ? 'Saving to History...'
+                            : savedDraftConfirm
+                              ? 'Saved Reuse Ideas to History'
+                              : 'Save Reuse Ideas to History'}
+                        </Text>
                       </Pressable>
+
+                      {savedDraftConfirm ? (
+                        <View style={styles.inlineSavedBox}>
+                          <Ionicons name="checkmark-circle" size={18} color={Palette.seaweed} />
+                          <Text style={styles.inlineSavedText}>{savedDraftConfirm}</Text>
+                          <Pressable
+                            onPress={() => setTab('history')}
+                            style={({ pressed }) => [
+                              styles.inlineHistoryBtn,
+                              pressed && styles.pressed,
+                            ]}>
+                            <Text style={styles.inlineHistoryBtnText}>View History &rarr;</Text>
+                          </Pressable>
+                        </View>
+                      ) : null}
 
                       <Pressable
                         onPress={handleResetFlow}
@@ -915,11 +1019,45 @@ export default function GiveScreen() {
                       />
 
                       <Pressable
-                        onPress={handleSaveForLater}
-                        style={({ pressed }) => [styles.submitBtn, pressed && styles.pressed]}>
-                        <Ionicons name="bookmark-outline" size={18} color={Palette.white} />
-                        <Text style={styles.submitBtnText}>Save Repair Plan to History</Text>
+                        onPress={() => void handleSaveForLater()}
+                        disabled={savingDraft}
+                        style={({ pressed }) => [
+                          styles.submitBtn,
+                          savingDraft && { opacity: 0.7 },
+                          pressed && styles.pressed,
+                        ]}>
+                        {savingDraft ? (
+                          <ActivityIndicator size="small" color={Palette.white} />
+                        ) : (
+                          <Ionicons
+                            name={savedDraftConfirm ? 'checkmark-circle' : 'bookmark-outline'}
+                            size={18}
+                            color={Palette.white}
+                          />
+                        )}
+                        <Text style={styles.submitBtnText}>
+                          {savingDraft
+                            ? 'Saving to History...'
+                            : savedDraftConfirm
+                              ? 'Saved Repair Plan to History'
+                              : 'Save Repair Plan to History'}
+                        </Text>
                       </Pressable>
+
+                      {savedDraftConfirm ? (
+                        <View style={styles.inlineSavedBox}>
+                          <Ionicons name="checkmark-circle" size={18} color={Palette.seaweed} />
+                          <Text style={styles.inlineSavedText}>{savedDraftConfirm}</Text>
+                          <Pressable
+                            onPress={() => setTab('history')}
+                            style={({ pressed }) => [
+                              styles.inlineHistoryBtn,
+                              pressed && styles.pressed,
+                            ]}>
+                            <Text style={styles.inlineHistoryBtnText}>View History &rarr;</Text>
+                          </Pressable>
+                        </View>
+                      ) : null}
 
                       <Pressable
                         onPress={handleResetFlow}
@@ -946,6 +1084,21 @@ export default function GiveScreen() {
                           </Text>
                         </Pressable>
                       ) : null}
+
+                      <Pressable
+                        onPress={() => {
+                          setLocation('');
+                          setSelectedIntent('Recycle');
+                        }}
+                        style={({ pressed }) => [
+                          styles.secondaryOutlineBtn,
+                          pressed && styles.pressed,
+                        ]}>
+                        <Ionicons name="leaf-outline" size={16} color={Palette.seaweed} />
+                        <Text style={styles.secondaryOutlineBtnText}>
+                          Beyond repair? Where to recycle instead &rarr;
+                        </Text>
+                      </Pressable>
                     </View>
                   ) : selectedIntent === 'Recycle' && !editingItemId ? (
                     <View style={styles.repairGuideWrap}>
@@ -971,16 +1124,52 @@ export default function GiveScreen() {
                       ) : null}
 
                       <RecycleLocationsPicker
+                        category={category}
+                        itemTitle={title || analysisReport?.title}
                         selectedLocation={location}
                         onSelectLocation={setLocation}
                       />
 
                       <Pressable
-                        onPress={handleSaveForLater}
-                        style={({ pressed }) => [styles.submitBtn, pressed && styles.pressed]}>
-                        <Ionicons name="bookmark-outline" size={18} color={Palette.white} />
-                        <Text style={styles.submitBtnText}>Save Recycling Plan to History</Text>
+                        onPress={() => void handleSaveForLater()}
+                        disabled={savingDraft}
+                        style={({ pressed }) => [
+                          styles.submitBtn,
+                          savingDraft && { opacity: 0.7 },
+                          pressed && styles.pressed,
+                        ]}>
+                        {savingDraft ? (
+                          <ActivityIndicator size="small" color={Palette.white} />
+                        ) : (
+                          <Ionicons
+                            name={savedDraftConfirm ? 'checkmark-circle' : 'bookmark-outline'}
+                            size={18}
+                            color={Palette.white}
+                          />
+                        )}
+                        <Text style={styles.submitBtnText}>
+                          {savingDraft
+                            ? 'Saving to History...'
+                            : savedDraftConfirm
+                              ? 'Saved Recycling Plan to History'
+                              : 'Save Recycling Plan to History'}
+                        </Text>
                       </Pressable>
+
+                      {savedDraftConfirm ? (
+                        <View style={styles.inlineSavedBox}>
+                          <Ionicons name="checkmark-circle" size={18} color={Palette.seaweed} />
+                          <Text style={styles.inlineSavedText}>{savedDraftConfirm}</Text>
+                          <Pressable
+                            onPress={() => setTab('history')}
+                            style={({ pressed }) => [
+                              styles.inlineHistoryBtn,
+                              pressed && styles.pressed,
+                            ]}>
+                            <Text style={styles.inlineHistoryBtnText}>View History &rarr;</Text>
+                          </Pressable>
+                        </View>
+                      ) : null}
 
                       <Pressable
                         onPress={handleResetFlow}
@@ -1156,20 +1345,45 @@ export default function GiveScreen() {
                       ) : (
                         <>
                           <Pressable
-                            onPress={handleSaveForLater}
+                            onPress={() => void handleSaveForLater()}
+                            disabled={savingDraft}
                             style={({ pressed }) => [
                               styles.secondaryOutlineBtn,
+                              savingDraft && { opacity: 0.7 },
                               pressed && styles.pressed,
                             ]}>
-                            <Ionicons
-                              name="bookmark-outline"
-                              size={16}
-                              color={Palette.seaweed}
-                            />
+                            {savingDraft ? (
+                              <ActivityIndicator size="small" color={Palette.seaweed} />
+                            ) : (
+                              <Ionicons
+                                name={savedDraftConfirm ? 'checkmark-circle' : 'bookmark-outline'}
+                                size={16}
+                                color={Palette.seaweed}
+                              />
+                            )}
                             <Text style={styles.secondaryOutlineBtnText}>
-                              Save Draft for Later
+                              {savingDraft
+                                ? 'Saving to History...'
+                                : savedDraftConfirm
+                                  ? 'Saved Draft to History'
+                                  : 'Save Draft for Later'}
                             </Text>
                           </Pressable>
+
+                          {savedDraftConfirm ? (
+                            <View style={styles.inlineSavedBox}>
+                              <Ionicons name="checkmark-circle" size={18} color={Palette.seaweed} />
+                              <Text style={styles.inlineSavedText}>{savedDraftConfirm}</Text>
+                              <Pressable
+                                onPress={() => setTab('history')}
+                                style={({ pressed }) => [
+                                  styles.inlineHistoryBtn,
+                                  pressed && styles.pressed,
+                                ]}>
+                                <Text style={styles.inlineHistoryBtnText}>View History &rarr;</Text>
+                              </Pressable>
+                            </View>
+                          ) : null}
 
                           {analysisReport ? (
                             <Pressable
@@ -2296,6 +2510,36 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: Palette.muted,
     textAlign: 'center',
+  },
+  inlineSavedBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+    backgroundColor: Palette.surfaceTint,
+    borderWidth: 1,
+    borderColor: Palette.mintLeaf,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  inlineSavedText: {
+    flex: 1,
+    minWidth: 160,
+    fontSize: 13,
+    fontWeight: '600',
+    color: Palette.ink,
+  },
+  inlineHistoryBtn: {
+    backgroundColor: Palette.seaweed,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  inlineHistoryBtnText: {
+    color: Palette.white,
+    fontSize: 12,
+    fontWeight: '700',
   },
   pressed: {
     opacity: 0.78,

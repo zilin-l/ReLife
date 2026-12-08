@@ -50,7 +50,13 @@ export function ItemReportView({
 }: ItemReportViewProps) {
   const activeReport = report.reports[activeTab];
   const suitabilityStyle = getSuitabilityStyle(activeReport.suitability);
-  const isPathBlocked = report.isGeneralWaste || activeReport.suitability === 'Not Ideal';
+  const isPathBlocked =
+    report.isGeneralWaste ||
+    (activeReport.suitability === 'Not Ideal' && activeTab === 'Donate');
+  const isConditionalFallback =
+    !report.isGeneralWaste &&
+    activeReport.suitability === 'Not Ideal' &&
+    activeTab !== 'Donate';
 
   return (
     <View style={styles.reportStack}>
@@ -214,24 +220,55 @@ export function ItemReportView({
             <Text style={styles.blockedTitle}>
               {report.isGeneralWaste
                 ? 'Not eligible for Reuse, Repair, Donate, or Recycle'
-                : `Not suitable for ${activeTab}`}
+                : 'Not suitable for Donate'}
             </Text>
             <Text style={styles.blockedSub}>
               {report.isGeneralWaste
                 ? 'Please dispose of this item in a general waste bin and snap another reusable item.'
-                : `This item cannot proceed with ${activeTab}. Try another tab above or snap a different item.`}
+                : 'This item cannot proceed with Donate. Try Repair, Reuse, or Recycle above.'}
             </Text>
           </View>
         </View>
       ) : (
         <>
+          {isConditionalFallback ? (
+            <View style={styles.advisoryBox}>
+              <Ionicons name="information-circle-outline" size={18} color="#9A5B00" />
+              <View style={styles.blockedTextWrap}>
+                <Text style={styles.advisoryTitle}>
+                  {report.recommendedIntent} is recommended first
+                </Text>
+                <Text style={styles.advisorySub}>
+                  {activeTab === 'Recycle'
+                    ? 'If your item is already beyond repair or unusable, you can still view Singapore recycling & e-waste drop-offs below.'
+                    : `While ${report.recommendedIntent} is the stronger option first, you can still view ${activeTab.toLowerCase()} guidance and spots below.`}
+                </Text>
+              </View>
+            </View>
+          ) : null}
+
           <Pressable
             onPress={onConfirmChoice}
             style={({ pressed }) => [styles.confirmBtn, pressed && styles.pressed]}>
             <Text style={styles.confirmBtnText}>
-              Choose &ldquo;{activeTab}&rdquo; &amp; Continue &rarr;
+              {activeTab === 'Recycle' && isConditionalFallback
+                ? 'See Where to Recycle (Singapore Drop-Offs) \u2192'
+                : activeTab === 'Repair' && isConditionalFallback
+                  ? 'See Repair Guide & Nearby Spots \u2192'
+                  : `Choose \u201c${activeTab}\u201d & Continue \u2192`}
             </Text>
           </Pressable>
+
+          {activeTab === 'Repair' && !report.isGeneralWaste ? (
+            <Pressable
+              onPress={() => onSelectTab('Recycle')}
+              style={({ pressed }) => [styles.altRecycleBtn, pressed && styles.pressed]}>
+              <Ionicons name="leaf-outline" size={15} color={Palette.seaweed} />
+              <Text style={styles.altRecycleText}>
+                Beyond repair? See where to recycle instead &rarr;
+              </Text>
+            </Pressable>
+          ) : null}
 
           <Pressable
             onPress={onSaveForLater}
@@ -311,6 +348,26 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 18,
     color: '#7A1C1C',
+  },
+  advisoryBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    backgroundColor: '#FFF8EC',
+    borderWidth: 1,
+    borderColor: '#F3D299',
+    borderRadius: 14,
+    padding: 13,
+  },
+  advisoryTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#7A4700',
+  },
+  advisorySub: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: '#633B00',
   },
   reportHeroCard: {
     backgroundColor: Palette.white,
@@ -556,6 +613,23 @@ const styles = StyleSheet.create({
   saveLaterText: {
     color: Palette.seaweed,
     fontSize: 14,
+    fontWeight: '600',
+  },
+  altRecycleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: Palette.surfaceTint,
+    borderWidth: 1,
+    borderColor: Palette.mintLeaf,
+    paddingVertical: 11,
+    paddingHorizontal: 16,
+    borderRadius: 999,
+  },
+  altRecycleText: {
+    color: Palette.seaweed,
+    fontSize: 13,
     fontWeight: '600',
   },
   pressed: {

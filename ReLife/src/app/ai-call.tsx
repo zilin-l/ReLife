@@ -18,11 +18,19 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { RelifeHeader } from '@/components/relife-header';
 import { Fonts, MaxContentWidth, Palette } from '@/constants/theme';
-import { useReLifeStore } from '@/context/relife-store';
 import {
+  ItemCategory,
+  ItemCondition,
+  ItemIntent,
+  useReLifeStore,
+} from '@/context/relife-store';
+import {
+  ALL_INTENTS,
   analyseLiveVideoFrame,
+  ItemAnalysisResult,
   LiveCallAssessment,
   LiveVerdict,
+  PathReport,
   prepareImageForGemini,
 } from '@/services/gemini-analyser';
 
@@ -89,14 +97,125 @@ function formatDuration(seconds: number) {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+function inferCategoryFromText(text: string): ItemCategory {
+  const lower = text.toLowerCase();
+  if (
+    /(chair|desk|table|sofa|couch|shelf|cabinet|bed|stool|wardrobe|furniture|drawer)/.test(lower)
+  ) {
+    return 'Furniture';
+  }
+  if (
+    /(phone|laptop|tablet|charger|cable|fan|kettle|rice cooker|microwave|tv|camera|speaker|headphone|appliance|electronic|toaster|lamp)/.test(
+      lower
+    )
+  ) {
+    return 'Electronics';
+  }
+  if (
+    /(shirt|pant|jeans|dress|jacket|coat|shoe|sneaker|cloth|apparel|bag|backpack|hat|scarf|towel)/.test(
+      lower
+    )
+  ) {
+    return 'Clothing';
+  }
+  if (/(book|novel|textbook|notebook|magazine|storybook|comic|dictionary)/.test(lower)) {
+    return 'Books';
+  }
+  if (/(bike|bicycle|racket|ball|yoga|dumbbell|skateboard|helmet|camp|tent|sport)/.test(lower)) {
+    return 'Sports & Outdoors';
+  }
+  return 'Other';
+}
+
+function buildReportFromLiveAssessment(assessment: LiveCallAssessment): ItemAnalysisResult {
+  const isGeneralWaste =
+    assessment.verdict === 'Dispose' ||
+    (!assessment.canRecycle && !assessment.canDonate && assessment.verdict === 'Recycle');
+  const recommendedIntent: ItemIntent =
+    assessment.verdict === 'Dispose' ? 'Recycle' : assessment.verdict;
+  const category = inferCategoryFromText(
+    `${assessment.itemDetected} ${assessment.spokenResponse}`
+  );
+  const condition: ItemCondition =
+    assessment.verdict === 'Donate' || assessment.verdict === 'Reuse' ? 'Good' : 'Fair';
+  const steps =
+    assessment.quickTips.length > 0
+      ? assessment.quickTips.slice(0, 4)
+      : [
+          isGeneralWaste
+            ? 'Dispose of this item in a general waste bin to avoid contaminating recyclables.'
+            : `Clean and inspect the item before proceeding with ${recommendedIntent.toLowerCase()}.`,
+        ];
+
+  const reports = {} as Record<ItemIntent, PathReport>;
+  for (const intent of ALL_INTENTS) {
+    let suitability: PathReport['suitability'] = 'Possible';
+    if (isGeneralWaste) {
+      suitability = 'Not Ideal';
+    } else if (intent === recommendedIntent) {
+      suitability = 'Best Match';
+    } else if (intent === 'Donate') {
+      suitability = assessment.canDonate ? 'Good Option' : 'Not Ideal';
+    } else if (intent === 'Recycle') {
+      suitability = assessment.canRecycle ? 'Good Option' : 'Not Ideal';
+    }
+
+    const defaultSafety =
+      intent === 'Reuse'
+        ? 'Inspect for cracks, mould, worn coatings, or sharp edges before reusing.'
+        : intent === 'Repair'
+          ? 'Unplug powered items and test safely or visit a qualified repair spot.'
+          : 'Clean the item and check for leaks or hazardous components before handoff.';
+
+    reports[intent] = {
+      intent,
+      suitability,
+      summary:
+        intent === recommendedIntent || isGeneralWaste
+          ? assessment.spokenResponse
+          : `Alternative ${intent.toLowerCase()} option from your Live AI Video Call scan.`,
+      steps:
+        intent === recommendedIntent || isGeneralWaste
+          ? steps
+          : [`Consider ${intent.toLowerCase()} if it suits your item's condition.`],
+      impact: isGeneralWaste
+        ? 'Proper general waste disposal protects Singapore recycling streams from contamination.'
+        : 'Extends item lifespan and keeps usable materials out of landfill.',
+      safetyNote: defaultSafety,
+    };
+  }
+
+  const tipsLine =
+    assessment.quickTips.length > 0 ? ` Tips: ${assessment.quickTips.join(' • ')}` : '';
+
+  return {
+    title: assessment.itemDetected.trim() || 'Scanned Item',
+    category,
+    condition,
+    recommendedIntent,
+    isGeneralWaste,
+    disposalAdvice: assessment.spokenResponse,
+    description: `${assessment.spokenResponse}${tipsLine}`.trim(),
+    reports,
+  };
+}
+
 export default function AICallScreen() {
   const router = useRouter();
-  const { currentUser, setSelectedIntent } = useReLifeStore();
+  const {
+    currentUser,
+    setSelectedIntent,
+    setGiveStep,
+    patchGiveDraft,
+    upsertSavedHistory,
+    openAuthModal,
+  } = useReLifeStore();
   const [permission, requestPermission] = useCameraPermissions();
 
   const cameraRef = useRef<CameraView | null>(null);
   const isAnalysingRef = useRef(false);
   const demoIndexRef = useRef(0);
+  const pendingSaveAfterAuthRef = useRef(false);
 
   const [inCall, setInCall] = useState(false);
   const [facing, setFacing] = useState<CameraType>('back');
@@ -108,6 +227,14 @@ export default function AICallScreen() {
   const [speaking, setSpeaking] = useState(false);
   const [questionText, setQuestionText] = useState('');
   const [assessment, setAssessment] = useState<LiveCallAssessment | null>(null);
+  const [lastScanFrame, setLastScanFrame] = useState<{
+    uri?: string;
+    base64: string;
+    mimeType: string;
+  } | null>(null);
+  const [savingToHistory, setSavingToHistory] = useState(false);
+  const [savedHistoryId, setSavedHistoryId] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [callError, setCallError] = useState<string | null>(null);
   const [missingKey, setMissingKey] = useState(false);
 
@@ -152,6 +279,13 @@ export default function AICallScreen() {
           throw new Error('Could not capture a valid camera frame. Please try again.');
         }
 
+        const capturedFrame = {
+          uri: photo?.uri,
+          base64: prepared.base64,
+          mimeType: prepared.mimeType,
+        };
+        setLastScanFrame(capturedFrame);
+
         const result = await analyseLiveVideoFrame({
           base64: prepared.base64,
           mimeType: prepared.mimeType,
@@ -160,6 +294,8 @@ export default function AICallScreen() {
 
         setMissingKey(false);
         setAssessment(result);
+        setSavedHistoryId(null);
+        setSaveError(null);
         speakText(result.spokenResponse);
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to analyse frame.';
@@ -184,6 +320,8 @@ export default function AICallScreen() {
     demoIndexRef.current += 1;
     setCallError(null);
     setAssessment(sample);
+    setSavedHistoryId(null);
+    setSaveError(null);
     speakText(sample.spokenResponse);
   };
 
@@ -226,6 +364,9 @@ export default function AICallScreen() {
     }
     setCallError(null);
     setAssessment(null);
+    setLastScanFrame(null);
+    setSavedHistoryId(null);
+    setSaveError(null);
     setCallSeconds(0);
     setInCall(true);
     speakText(
@@ -260,11 +401,85 @@ export default function AICallScreen() {
     captureAndAnalyse(trimmed);
   };
 
-  const handleGoToGive = (verdict: LiveVerdict) => {
-    handleEndCall();
-    if (verdict !== 'Dispose') {
-      setSelectedIntent(verdict);
+  const saveCurrentScanToHistory = useCallback(async () => {
+    if (!assessment || savingToHistory) return;
+    if (!currentUser) {
+      pendingSaveAfterAuthRef.current = true;
+      openAuthModal({
+        defaultAccountType: 'user',
+        reason: 'Sign in with Google to save this scanned item to your History.',
+      });
+      return;
     }
+
+    setSavingToHistory(true);
+    setSaveError(null);
+    try {
+      const report = buildReportFromLiveAssessment(assessment);
+      const entryId = savedHistoryId || `live-${Date.now()}`;
+      const saved = await upsertSavedHistory({
+        id: entryId,
+        title: report.title,
+        category: report.category,
+        condition: report.condition,
+        intent: report.recommendedIntent,
+        location: '',
+        description: report.description,
+        photoUri: lastScanFrame?.uri,
+        photoBase64: lastScanFrame?.base64,
+        photoMimeType: lastScanFrame?.mimeType ?? 'image/jpeg',
+        report,
+        step: 'report',
+        savedMode: 'manual',
+      });
+      setSavedHistoryId(saved.id);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not save this scan to History right now.';
+      setSaveError(msg);
+    } finally {
+      setSavingToHistory(false);
+    }
+  }, [assessment, currentUser, lastScanFrame, openAuthModal, savedHistoryId, savingToHistory, upsertSavedHistory]);
+
+  useEffect(() => {
+    if (currentUser && currentUser.accountType === 'user' && pendingSaveAfterAuthRef.current) {
+      pendingSaveAfterAuthRef.current = false;
+      void saveCurrentScanToHistory();
+    }
+  }, [currentUser, saveCurrentScanToHistory]);
+
+  const handleGoToHistory = () => {
+    handleEndCall();
+    router.navigate('/give?tab=history');
+  };
+
+  const handleContinueWithIntent = (targetIntent: ItemIntent) => {
+    if (assessment) {
+      const report = buildReportFromLiveAssessment(assessment);
+      patchGiveDraft({
+        activeDraftId: savedHistoryId,
+        editingItemId: null,
+        photoUri: lastScanFrame?.uri ?? null,
+        photoBase64: lastScanFrame?.base64 ?? null,
+        photoMimeType: lastScanFrame?.mimeType ?? 'image/jpeg',
+        analysisReport: report,
+        activeReportTab: targetIntent,
+        title: report.title,
+        category: report.category,
+        condition: report.condition,
+        location: '',
+        clearByDeadline: '',
+        description: report.description,
+      });
+      setSelectedIntent(targetIntent);
+      setGiveStep('form');
+    } else {
+      setSelectedIntent(targetIntent);
+    }
+    handleEndCall();
     router.navigate('/give');
   };
 
@@ -358,69 +573,147 @@ export default function AICallScreen() {
 
             {/* Live AI Verdict Card */}
             {assessment && verdictStyle ? (
-              <View
-                style={[
-                  styles.verdictCard,
-                  !assessment.canRecycle && styles.verdictCardNotRecyclable,
-                ]}>
-                <View style={styles.verdictTop}>
+              (() => {
+                const isDispose = assessment.verdict === 'Dispose';
+                const inferredCategory = inferCategoryFromText(
+                  `${assessment.itemDetected} ${assessment.spokenResponse}`
+                );
+                const showRecycleFallback =
+                  !isDispose &&
+                  assessment.verdict !== 'Recycle' &&
+                  (assessment.canRecycle ||
+                    inferredCategory !== 'Other' ||
+                    /recycl|e-waste|ewaste|beyond repair|bloobin|alba/i.test(
+                      `${assessment.spokenResponse} ${assessment.quickTips.join(' ')}`
+                    ));
+
+                return (
                   <View
                     style={[
-                      styles.verdictBadge,
-                      {
-                        backgroundColor: !assessment.canRecycle
-                          ? '#DC2626'
-                          : verdictStyle.bg,
-                      },
+                      styles.verdictCard,
+                      isDispose && styles.verdictCardNotRecyclable,
                     ]}>
-                    <Ionicons
-                      name={
-                        (!assessment.canRecycle
-                          ? 'close-circle-outline'
-                          : verdictStyle.icon) as keyof typeof Ionicons.glyphMap
-                      }
-                      size={15}
-                      color="#FFFFFF"
-                    />
-                    <Text style={[styles.verdictBadgeText, { color: '#FFFFFF' }]}>
-                      {!assessment.canRecycle ? 'Not Recyclable' : assessment.verdict}
-                    </Text>
-                  </View>
-                  <Text style={styles.itemDetectedText} numberOfLines={1}>
-                    {assessment.itemDetected}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.confidenceText,
-                      !assessment.canRecycle && { color: '#FCA5A5' },
-                    ]}>
-                    {assessment.confidence}
-                  </Text>
-                </View>
-
-                <Text style={styles.spokenText}>{assessment.spokenResponse}</Text>
-
-                {assessment.quickTips.length > 0 ? (
-                  <View style={styles.tipsList}>
-                    {assessment.quickTips.map((tip, i) => (
-                      <Text key={i} style={styles.tipItem}>
-                        • {tip}
+                    <View style={styles.verdictTop}>
+                      <View
+                        style={[
+                          styles.verdictBadge,
+                          {
+                            backgroundColor: isDispose ? '#DC2626' : verdictStyle.bg,
+                          },
+                        ]}>
+                        <Ionicons
+                          name={
+                            (isDispose
+                              ? 'close-circle-outline'
+                              : verdictStyle.icon) as keyof typeof Ionicons.glyphMap
+                          }
+                          size={15}
+                          color="#FFFFFF"
+                        />
+                        <Text style={[styles.verdictBadgeText, { color: '#FFFFFF' }]}>
+                          {isDispose ? 'Dispose (General Waste)' : assessment.verdict}
+                        </Text>
+                      </View>
+                      <Text style={styles.itemDetectedText} numberOfLines={1}>
+                        {assessment.itemDetected}
                       </Text>
-                    ))}
-                  </View>
-                ) : null}
+                      <Text
+                        style={[
+                          styles.confidenceText,
+                          isDispose && { color: '#FCA5A5' },
+                        ]}>
+                        {assessment.confidence}
+                      </Text>
+                    </View>
 
-                {assessment.canDonate &&
-                (assessment.verdict === 'Donate' || assessment.verdict === 'Reuse') ? (
-                  <Pressable
-                    onPress={() => handleGoToGive(assessment.verdict)}
-                    style={({ pressed }) => [styles.listNowBtn, pressed && styles.pressed]}>
-                    <Text style={styles.listNowBtnText}>
-                      Continue to Give ({assessment.verdict}) →
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </View>
+                    <Text style={styles.spokenText}>{assessment.spokenResponse}</Text>
+
+                    {assessment.quickTips.length > 0 ? (
+                      <View style={styles.tipsList}>
+                        {assessment.quickTips.map((tip, i) => (
+                          <Text key={i} style={styles.tipItem}>
+                            • {tip}
+                          </Text>
+                        ))}
+                      </View>
+                    ) : null}
+
+                    {saveError ? (
+                      <Text style={styles.saveErrorText}>{saveError}</Text>
+                    ) : null}
+
+                    <View style={styles.verdictActionsRow}>
+                      <Pressable
+                        onPress={() => void saveCurrentScanToHistory()}
+                        disabled={savingToHistory}
+                        style={({ pressed }) => [
+                          styles.saveHistoryBtn,
+                          savedHistoryId && styles.saveHistoryBtnDone,
+                          savingToHistory && { opacity: 0.7 },
+                          pressed && styles.pressed,
+                        ]}>
+                        {savingToHistory ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <Ionicons
+                            name={savedHistoryId ? 'checkmark-circle' : 'bookmark-outline'}
+                            size={14}
+                            color="#FFFFFF"
+                          />
+                        )}
+                        <Text style={styles.saveHistoryBtnText}>
+                          {savingToHistory
+                            ? 'Saving...'
+                            : savedHistoryId
+                              ? 'Saved to History'
+                              : 'Save to History'}
+                        </Text>
+                      </Pressable>
+
+                      {savedHistoryId ? (
+                        <Pressable
+                          onPress={handleGoToHistory}
+                          style={({ pressed }) => [
+                            styles.viewHistoryBtn,
+                            pressed && styles.pressed,
+                          ]}>
+                          <Text style={styles.viewHistoryBtnText}>View History →</Text>
+                        </Pressable>
+                      ) : null}
+
+                      {!isDispose ? (
+                        <Pressable
+                          onPress={() =>
+                            handleContinueWithIntent(assessment.verdict as ItemIntent)
+                          }
+                          style={({ pressed }) => [styles.listNowBtn, pressed && styles.pressed]}>
+                          <Text style={styles.listNowBtnText}>
+                            {assessment.verdict === 'Recycle'
+                              ? 'Where to Recycle →'
+                              : assessment.verdict === 'Repair'
+                                ? 'Repair Spots →'
+                                : assessment.verdict === 'Reuse'
+                                  ? 'Reuse Ideas →'
+                                  : 'Donate Item →'}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+
+                      {showRecycleFallback ? (
+                        <Pressable
+                          onPress={() => handleContinueWithIntent('Recycle')}
+                          style={({ pressed }) => [
+                            styles.recycleAltBtn,
+                            pressed && styles.pressed,
+                          ]}>
+                          <Ionicons name="leaf-outline" size={13} color="#FFFFFF" />
+                          <Text style={styles.recycleAltBtnText}>Where to Recycle →</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  </View>
+                );
+              })()
             ) : null}
 
             {/* Quick Question Chips */}
@@ -900,15 +1193,70 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 17,
   },
+  verdictActionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 4,
+  },
+  saveHistoryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.35)',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  saveHistoryBtnDone: {
+    backgroundColor: 'rgba(25, 181, 150, 0.85)',
+    borderColor: Palette.mintLeaf,
+  },
+  saveHistoryBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  viewHistoryBtn: {
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  viewHistoryBtnText: {
+    color: Palette.ink,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  saveErrorText: {
+    color: '#FCA5A5',
+    fontSize: 12,
+    fontWeight: '600',
+  },
   listNowBtn: {
-    alignSelf: 'flex-start',
     backgroundColor: Palette.seaweed,
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 7,
     borderRadius: 999,
-    marginTop: 2,
   },
   listNowBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  recycleAltBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#2563EB',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+  },
+  recycleAltBtnText: {
     color: '#FFFFFF',
     fontSize: 12,
     fontWeight: '700',
