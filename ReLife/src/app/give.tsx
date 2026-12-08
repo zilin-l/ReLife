@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -127,13 +127,31 @@ export default function GiveScreen() {
 
   const deadlinePresets = getDeadlinePresets();
 
+  const lastAutoSavedSigRef = useRef<string>('');
+
   // Auto-save progress when user is on Report or Publish step so they never lose work
   useEffect(() => {
     if (!autoSaveEnabled || !currentUser || step === 'snap' || editingItemId) return;
     if (analysisReport?.isGeneralWaste) return;
     if (!title.trim() && !analysisReport && !photoUri) return;
 
+    const intentForStep = step === 'report' ? activeReportTab : selectedIntent;
+    const deadlineVal = selectedIntent === 'Donate' ? clearByDeadline : '';
+    const sig = JSON.stringify([
+      title.trim(),
+      category,
+      condition,
+      intentForStep,
+      location,
+      deadlineVal,
+      description,
+      step,
+      Boolean(analysisReport),
+    ]);
+    if (sig === lastAutoSavedSigRef.current) return;
+
     const timer = setTimeout(() => {
+      lastAutoSavedSigRef.current = sig;
       const id = activeDraftId || `draft-${Date.now()}`;
       if (!activeDraftId) {
         setActiveDraftId(id);
@@ -143,7 +161,7 @@ export default function GiveScreen() {
         title: title.trim() || analysisReport?.title || 'Untitled Item',
         category,
         condition,
-        intent: step === 'report' ? activeReportTab : selectedIntent,
+        intent: intentForStep,
         location,
         clearByDeadline: selectedIntent === 'Donate' ? clearByDeadline : undefined,
         description,
@@ -154,7 +172,7 @@ export default function GiveScreen() {
         step,
         savedMode: 'auto',
       });
-    }, 500);
+    }, 1500);
 
     return () => clearTimeout(timer);
   }, [
@@ -482,8 +500,8 @@ export default function GiveScreen() {
   const myPublishedItems = items.filter(
     (item) =>
       item.intent === 'Donate' &&
-      (item.publisherEmail?.toLowerCase() === currentUser.email.toLowerCase() ||
-        (!item.publisherEmail && item.publisherName === currentUser.name))
+      (item.publisherUid === currentUser.id ||
+        (!item.publisherUid && item.publisherName === currentUser.name))
   );
   const myItemIds = new Set(myPublishedItems.map((i) => i.id));
   const incomingRequests = requests

@@ -339,7 +339,7 @@ export default function HomeScreen() {
                           </Pressable>
                         ) : null}
                       </View>
-                      {currentUser && item.publisherEmail === currentUser.email ? (
+                      {currentUser && item.publisherUid === currentUser.id ? (
                         <Pressable
                           onPress={() => router.navigate('/give')}
                           style={({ pressed }) => [

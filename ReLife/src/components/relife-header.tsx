@@ -1,13 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 
 import { Palette } from '@/constants/theme';
 import { useReLifeStore } from '@/context/relife-store';
 
 export function RelifeHeader() {
   const router = useRouter();
+  const { width } = useWindowDimensions();
+  const isCompact = width < 430;
   const { currentUser, openAuthModal, signOut } = useReLifeStore();
 
   const handleAuthPress = () => {
@@ -27,19 +29,20 @@ export function RelifeHeader() {
   };
 
   return (
-    <View style={styles.header}>
+    <View style={[styles.header, isCompact && styles.headerCompact]}>
       <Pressable
         onPress={() => router.navigate('/')}
         accessibilityLabel="Go to Home"
         style={({ pressed }) => [styles.brandBtn, pressed && styles.pressed]}>
         <Image
           source={require('@/assets/images/Logo.jpg')}
-          style={styles.brandLogo}
-          contentFit="contain"
+          style={[styles.brandLogo, isCompact && styles.brandLogoCompact]}
+          contentFit="cover"
+          contentPosition="center"
         />
       </Pressable>
 
-      <View style={styles.rightActions}>
+      <View style={[styles.rightActions, isCompact && styles.rightActionsCompact]}>
         {currentUser ? (
           <Pressable
             onPress={() => router.navigate('/needs')}
@@ -89,19 +92,31 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: 'rgba(89, 201, 165, 0.28)',
   },
+  headerCompact: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
   brandBtn: {
     flexDirection: 'row',
     alignItems: 'center',
   },
   brandLogo: {
-    width: 112,
-    height: 44,
+    width: 176,
+    height: 64,
     borderRadius: 10,
+  },
+  brandLogoCompact: {
+    width: 132,
+    height: 48,
+    borderRadius: 8,
   },
   rightActions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+  },
+  rightActionsCompact: {
+    gap: 6,
   },
   navLink: {
     paddingVertical: 4,

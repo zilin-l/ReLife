@@ -1,0 +1,484 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public non-PII user profile and app preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Display name or organisation name."
+        },
+        "accountType": {
+          "type": "string",
+          "enum": ["user", "organisation"],
+          "description": "Active role of the account."
+        },
+        "autoSaveEnabled": {
+          "type": "boolean",
+          "description": "Whether drafts and AI reports auto-save."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp."
+        }
+      },
+      "required": ["uid", "name", "accountType", "autoSaveEnabled", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII record for a user (email).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "User email address."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp."
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "SavedEntry": {
+      "title": "SavedEntry",
+      "description": "User-saved item draft, AI analysis report, or reuse/repair/recycle plan.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Furniture", "Electronics", "Clothing", "Books", "Sports & Outdoors", "Other"]
+        },
+        "condition": {
+          "type": "string",
+          "enum": ["Like New", "Good", "Fair"]
+        },
+        "intent": {
+          "type": "string",
+          "enum": ["Reuse", "Repair", "Donate", "Recycle"]
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "clearByDeadline": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "report": {
+          "type": "object",
+          "description": "Structured Gemini second-life analysis report map."
+        },
+        "step": {
+          "type": "string",
+          "enum": ["report", "form"]
+        },
+        "savedMode": {
+          "type": "string",
+          "enum": ["auto", "manual"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "title",
+        "category",
+        "condition",
+        "intent",
+        "location",
+        "description",
+        "step",
+        "savedMode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DonationItem": {
+      "title": "DonationItem",
+      "description": "Published pre-loved item available for community donation.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Furniture", "Electronics", "Clothing", "Books", "Sports & Outdoors", "Other"]
+        },
+        "condition": {
+          "type": "string",
+          "enum": ["Like New", "Good", "Fair"]
+        },
+        "intent": {
+          "type": "string",
+          "enum": ["Reuse", "Repair", "Donate", "Recycle"]
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "clearByDeadline": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "publisherName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "publisherUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["available", "claimed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "category",
+        "condition",
+        "intent",
+        "location",
+        "description",
+        "publisherName",
+        "publisherUid",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ItemRequest": {
+      "title": "ItemRequest",
+      "description": "A requester claim or pickup inquiry for a published donation item.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "itemOwnerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requesterUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requesterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "requesterType": {
+          "type": "string",
+          "enum": ["user", "organisation"]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "declined", "cancelled"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "itemId",
+        "itemTitle",
+        "itemOwnerUid",
+        "requesterUid",
+        "requesterName",
+        "requesterType",
+        "message",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CategoryRequest": {
+      "title": "CategoryRequest",
+      "description": "Community or organisation request for needed item categories.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requesterUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requesterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "requesterType": {
+          "type": "string",
+          "enum": ["user", "organisation"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "categories": {
+          "type": "array",
+          "description": "Up to 8 category names."
+        },
+        "specificItems": {
+          "type": "array",
+          "description": "Up to 20 specific item labels."
+        },
+        "urgency": {
+          "type": "string",
+          "enum": ["Low", "Medium", "High"]
+        },
+        "preferredCondition": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "fulfilled"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "requesterUid",
+        "requesterName",
+        "requesterType",
+        "title",
+        "categories",
+        "specificItems",
+        "urgency",
+        "preferredCondition",
+        "location",
+        "notes",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrganisationNeed": {
+      "title": "OrganisationNeed",
+      "description": "Standing category need posted by an organisation for auto-matching.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orgName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Furniture", "Electronics", "Clothing", "Books", "Sports & Outdoors", "Other"]
+        },
+        "needTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "orgUid",
+        "orgName",
+        "category",
+        "needTitle",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public user profile and preferences."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Owner-only PII document storing user email."
+    },
+    "/users/{userId}/savedEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/SavedEntry" },
+      "description": "User's persisted drafts, AI reports, and reuse/repair/recycle plans."
+    },
+    "/items/{itemId}": {
+      "schema": { "$ref": "#/entities/DonationItem" },
+      "description": "Community donated items."
+    },
+    "/requests/{requestId}": {
+      "schema": { "$ref": "#/entities/ItemRequest" },
+      "description": "Item pickup requests linked to an item and requester."
+    },
+    "/categoryRequests/{catReqId}": {
+      "schema": { "$ref": "#/entities/CategoryRequest" },
+      "description": "Wanted category requests from community members and organisations."
+    },
+    "/orgNeeds/{needId}": {
+      "schema": { "$ref": "#/entities/OrganisationNeed" },
+      "description": "Standing category needs posted by organisations."
+    }
+  }
+}

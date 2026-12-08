@@ -1,3 +1,27 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut as fbSignOut,
+  User as FirebaseUser,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  deleteField,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
 import React, {
   createContext,
   useCallback,
@@ -10,11 +34,16 @@ import React, {
 
 import type { ItemAnalysisResult } from '@/services/gemini-analyser';
 import {
-  hashPassword,
-  loadDatabase,
-  saveDatabase,
-  StoredUserRecord,
-} from '@/services/relife-db';
+  auth,
+  BLUEPRINT_LIMITS,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  makeSafeDocId,
+  normalizeDocId,
+  OperationType,
+  sanitizeString,
+} from '@/services/firebase';
 
 export type AccountType = 'user' | 'organisation';
 
@@ -109,6 +138,7 @@ export const REQUEST_CATEGORY_CATALOG: RequestCategoryOption[] = [
 
 export interface CategoryItemRequest {
   id: string;
+  requesterUid?: string;
   requesterName: string;
   requesterType: AccountType;
   title: string;
@@ -144,7 +174,8 @@ export interface ReLifeItem {
   description: string;
   photoUri?: string;
   publisherName: string;
-  publisherEmail: string;
+  publisherUid?: string;
+  publisherEmail?: string;
   status: 'available' | 'claimed';
   createdAt: string;
 }
@@ -153,8 +184,10 @@ export interface ReLifeRequest {
   id: string;
   itemId: string;
   itemTitle: string;
+  itemOwnerUid?: string;
+  requesterUid?: string;
   requesterName: string;
-  requesterEmail: string;
+  requesterEmail?: string;
   requesterType: AccountType;
   message: string;
   isAutoMatch?: boolean;
@@ -164,8 +197,9 @@ export interface ReLifeRequest {
 
 export interface OrganisationNeed {
   id: string;
+  orgUid?: string;
   orgName: string;
-  orgEmail: string;
+  orgEmail?: string;
   category: ItemCategory;
   needTitle: string;
   notes?: string;
@@ -218,18 +252,6 @@ interface AddItemInput {
   photoUri?: string;
 }
 
-export interface RegisterInput {
-  name: string;
-  email: string;
-  password: string;
-  accountType: AccountType;
-}
-
-export interface LoginInput {
-  email: string;
-  password: string;
-}
-
 export type AuthResult =
   | { ok: true; user: AuthUser }
   | { ok: false; error: string };
@@ -242,6 +264,7 @@ export interface AuthPromptOptions {
 
 interface ReLifeContextValue {
   dbLoaded: boolean;
+  authReady: boolean;
   currentUser: AuthUser | null;
   accountType: AccountType;
   userName: string;
@@ -250,8 +273,10 @@ interface ReLifeContextValue {
   authModalReason: string | null;
   openAuthModal: (options?: AuthPromptOptions) => void;
   closeAuthModal: () => void;
-  registerAccount: (input: RegisterInput) => AuthResult;
-  loginAccount: (input: LoginInput) => AuthResult;
+  signInWithGoogle: (options?: {
+    accountType?: AccountType;
+    customName?: string;
+  }) => Promise<AuthResult>;
   signOut: () => void;
   setAccountType: (type: AccountType) => void;
   items: ReLifeItem[];
@@ -279,9 +304,9 @@ interface ReLifeContextValue {
   deleteCategoryRequest: (id: string) => void;
 }
 
-const INITIAL_ITEMS: ReLifeItem[] = [
+const PREVIEW_ITEMS: ReLifeItem[] = [
   {
-    id: 'item-1',
+    id: 'preview-item-1',
     title: 'Wooden Study Desk',
     category: 'Furniture',
     condition: 'Good',
@@ -291,12 +316,11 @@ const INITIAL_ITEMS: ReLifeItem[] = [
     description:
       'Sturdy oak desk, minor scratches on the surface. Great for students or study corners.',
     publisherName: 'Alex Tan',
-    publisherEmail: 'alex@example.com',
     status: 'available',
     createdAt: '2026-12-01T09:00:00.000Z',
   },
   {
-    id: 'item-2',
+    id: 'preview-item-2',
     title: "Children's Bicycle (20-inch)",
     category: 'Sports & Outdoors',
     condition: 'Like New',
@@ -305,88 +329,33 @@ const INITIAL_ITEMS: ReLifeItem[] = [
     clearByDeadline: '15 Dec 2026',
     description: 'Outgrown by my kid. Brakes and tires recently checked.',
     publisherName: 'Alex Tan',
-    publisherEmail: 'alex@example.com',
     status: 'available',
     createdAt: '2026-12-03T14:30:00.000Z',
   },
 ];
 
-const INITIAL_ORG_NEEDS: OrganisationNeed[] = [
+const PREVIEW_ORG_NEEDS: OrganisationNeed[] = [
   {
-    id: 'need-1',
+    id: 'preview-need-1',
     orgName: "Hope Children's Home",
-    orgEmail: 'hope@childrenshome.sg',
     category: 'Books',
     needTitle: 'Storybooks, textbooks & school reading materials',
     notes: 'For ages 6–14 reading corner',
     createdAt: '2026-12-01T08:00:00.000Z',
   },
   {
-    id: 'need-2',
-    orgName: 'Care Haven Family Shelter',
-    orgEmail: 'care@havenshelter.sg',
-    category: 'Clothing',
-    needTitle: 'Clean everyday clothes, jackets & shoes',
-    notes: 'All sizes welcome',
-    createdAt: '2026-12-01T09:00:00.000Z',
-  },
-  {
-    id: 'need-3',
+    id: 'preview-need-2',
     orgName: 'SilverCare Seniors Centre',
-    orgEmail: 'hello@silvercare.sg',
     category: 'Furniture',
     needTitle: 'Study desks, chairs & small shelves',
     notes: 'Sturdy condition preferred',
     createdAt: '2026-12-02T10:00:00.000Z',
   },
-  {
-    id: 'need-4',
-    orgName: 'YouthTech Community Hub',
-    orgEmail: 'tech@youthhub.sg',
-    category: 'Electronics',
-    needTitle: 'Working laptops, tablets, lamps & accessories',
-    notes: 'For student digital access',
-    createdAt: '2026-12-02T11:00:00.000Z',
-  },
-  {
-    id: 'need-5',
-    orgName: 'ActiveKids Welfare Home',
-    orgEmail: 'active@kidshome.sg',
-    category: 'Sports & Outdoors',
-    needTitle: 'Bicycles, balls & outdoor play gear',
-    notes: 'Safe working brakes and parts',
-    createdAt: '2026-12-03T10:00:00.000Z',
-  },
 ];
 
-const INITIAL_USERS: StoredUserRecord[] = [
+const PREVIEW_CATEGORY_REQUESTS: CategoryItemRequest[] = [
   {
-    id: 'user-demo-1',
-    name: 'Alex Tan',
-    email: 'alex@example.com',
-    passwordHash: hashPassword('alex@example.com', 'ReLifeDemo123!'),
-    accountType: 'user',
-    createdAt: '2026-12-01T08:00:00.000Z',
-  },
-];
-
-const INITIAL_REQUESTS: ReLifeRequest[] = [
-  {
-    id: 'req-sample-1',
-    itemId: 'item-1',
-    itemTitle: 'Wooden Study Desk',
-    requesterName: 'Elderly Home 123',
-    requesterEmail: 'elderlyhome123@example.com',
-    requesterType: 'organisation',
-    message: 'Can pick up this Saturday morning between 10am–12pm.',
-    status: 'pending',
-    createdAt: '2026-12-04T10:15:00.000Z',
-  },
-];
-
-const INITIAL_CATEGORY_REQUESTS: CategoryItemRequest[] = [
-  {
-    id: 'catreq-1',
+    id: 'preview-catreq-1',
     requesterName: 'Elderly Home 123',
     requesterType: 'organisation',
     title: 'Living Room Seating Needed',
@@ -400,7 +369,7 @@ const INITIAL_CATEGORY_REQUESTS: CategoryItemRequest[] = [
     createdAt: '2026-12-01T09:00:00.000Z',
   },
   {
-    id: 'catreq-2',
+    id: 'preview-catreq-2',
     requesterName: 'Orphanage ABC',
     requesterType: 'organisation',
     title: 'Reading Corner & Playroom Items',
@@ -415,97 +384,513 @@ const INITIAL_CATEGORY_REQUESTS: CategoryItemRequest[] = [
   },
 ];
 
-const ReLifeContext = createContext<ReLifeContextValue | null>(null);
+const LOCAL_PHOTO_CACHE_KEY = '@relife_local_photo_cache_v1';
 
-function toAuthUser(record: StoredUserRecord): AuthUser {
+interface LocalPhotoCacheEntry {
+  photoUri?: string;
+  photoBase64?: string;
+  photoMimeType?: string;
+}
+
+function timestampToIso(value: unknown): string {
+  if (value instanceof Timestamp) {
+    return value.toDate().toISOString();
+  }
+  if (
+    value &&
+    typeof value === 'object' &&
+    'toDate' in value &&
+    typeof (value as { toDate: () => Date }).toDate === 'function'
+  ) {
+    return (value as { toDate: () => Date }).toDate().toISOString();
+  }
+  if (typeof value === 'string' && value.trim()) {
+    return value;
+  }
+  return new Date().toISOString();
+}
+
+function sanitizeReportForFirestore(report: ItemAnalysisResult | null | undefined) {
+  if (!report) return undefined;
   return {
-    id: record.id,
-    name: record.name,
-    email: record.email,
-    accountType: record.accountType,
+    title: sanitizeString(report.title, BLUEPRINT_LIMITS.titleMax) || 'Pre-loved Item',
+    category: report.category,
+    condition: report.condition,
+    recommendedIntent: report.recommendedIntent,
+    isGeneralWaste: Boolean(report.isGeneralWaste),
+    disposalAdvice: sanitizeString(report.disposalAdvice, BLUEPRINT_LIMITS.disposalAdviceMax),
+    description: sanitizeString(report.description, BLUEPRINT_LIMITS.descriptionMax),
+    reports: {
+      Reuse: report.reports.Reuse,
+      Repair: report.reports.Repair,
+      Donate: report.reports.Donate,
+      Recycle: report.reports.Recycle,
+    },
   };
 }
 
+const ReLifeContext = createContext<ReLifeContextValue | null>(null);
+
 export function ReLifeProvider({ children }: { children: React.ReactNode }) {
+  const [authReady, setAuthReady] = useState(false);
   const [dbLoaded, setDbLoaded] = useState(false);
-  const [users, setUsers] = useState<StoredUserRecord[]>(INITIAL_USERS);
-  const [activeSessionEmail, setActiveSessionEmail] = useState<string | null>(null);
-  const [items, setItems] = useState<ReLifeItem[]>(INITIAL_ITEMS);
-  const [requests, setRequests] = useState<ReLifeRequest[]>(INITIAL_REQUESTS);
-  const [orgNeeds, setOrgNeeds] = useState<OrganisationNeed[]>(INITIAL_ORG_NEEDS);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+
+  const [items, setItems] = useState<ReLifeItem[]>(PREVIEW_ITEMS);
+  const [requests, setRequests] = useState<ReLifeRequest[]>([]);
+  const [orgNeeds, setOrgNeeds] = useState<OrganisationNeed[]>(PREVIEW_ORG_NEEDS);
   const [categoryRequests, setCategoryRequests] = useState<CategoryItemRequest[]>(
-    INITIAL_CATEGORY_REQUESTS
+    PREVIEW_CATEGORY_REQUESTS
   );
-  const [savedHistoryByEmail, setSavedHistoryByEmail] = useState<
-    Record<string, SavedHistoryEntry[]>
-  >({});
-  const [autoSaveEnabled, setAutoSaveEnabled] = useState(true);
+  const [savedHistory, setSavedHistory] = useState<SavedHistoryEntry[]>([]);
+  const [autoSaveEnabled, setAutoSaveEnabledState] = useState(true);
   const [selectedIntent, setSelectedIntent] = useState<ItemIntent>('Reuse');
+
+  const [photoCache, setPhotoCache] = useState<Record<string, LocalPhotoCacheEntry>>({});
+  const photoCacheRef = useRef<Record<string, LocalPhotoCacheEntry>>({});
 
   const [authModalVisible, setAuthModalVisible] = useState(false);
   const [authModalDefaultType, setAuthModalDefaultType] = useState<AccountType>('user');
   const [authModalReason, setAuthModalReason] = useState<string | null>(null);
   const onAuthSuccessRef = useRef<((user: AuthUser) => void) | undefined>(undefined);
+  const pendingSignInMetaRef = useRef<{
+    accountType?: AccountType;
+    customName?: string;
+  } | null>(null);
 
-  // Hydrate database on startup
+  // Track savedEntry IDs already written to Firestore so upserts know create vs update
+  const savedEntryIdsRef = useRef<Set<string>>(new Set());
+
+  // Load local image preview cache (images stay out of Firestore per 1MB doc constraint)
   useEffect(() => {
-    let active = true;
-    loadDatabase().then((persisted) => {
-      if (!active) return;
-      if (persisted) {
-        setUsers(persisted.users.length > 0 ? persisted.users : INITIAL_USERS);
-        setActiveSessionEmail(persisted.activeSessionEmail);
-        setItems(persisted.items.length > 0 ? persisted.items : INITIAL_ITEMS);
-        setRequests(persisted.requests);
-        if (persisted.orgNeeds && persisted.orgNeeds.length > 0) {
-          setOrgNeeds(persisted.orgNeeds);
+    AsyncStorage.getItem(LOCAL_PHOTO_CACHE_KEY)
+      .then((raw) => {
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as Record<string, LocalPhotoCacheEntry>;
+        if (parsed && typeof parsed === 'object') {
+          photoCacheRef.current = parsed;
+          setPhotoCache(parsed);
         }
-        setSavedHistoryByEmail(persisted.savedHistoryByEmail);
-        setAutoSaveEnabled(persisted.autoSaveEnabled);
-      }
-      setDbLoaded(true);
-    });
-    return () => {
-      active = false;
-    };
+      })
+      .catch(() => {});
   }, []);
 
-  // Persist database whenever data changes after initial load
-  useEffect(() => {
-    if (!dbLoaded) return;
-    saveDatabase({
-      users,
-      activeSessionEmail,
-      items,
-      requests,
-      orgNeeds,
-      savedHistoryByEmail,
-      autoSaveEnabled,
-    });
-  }, [
-    dbLoaded,
-    users,
-    activeSessionEmail,
-    items,
-    requests,
-    orgNeeds,
-    savedHistoryByEmail,
-    autoSaveEnabled,
-  ]);
+  const cacheLocalPhoto = useCallback(
+    (entryId: string, entry: LocalPhotoCacheEntry | null) => {
+      const next = { ...photoCacheRef.current };
+      if (!entry || (!entry.photoUri && !entry.photoBase64)) {
+        delete next[entryId];
+      } else {
+        next[entryId] = entry;
+      }
+      photoCacheRef.current = next;
+      setPhotoCache(next);
+      AsyncStorage.setItem(LOCAL_PHOTO_CACHE_KEY, JSON.stringify(next)).catch(() => {});
+    },
+    []
+  );
 
-  const currentUser = useMemo<AuthUser | null>(() => {
-    if (!activeSessionEmail) return null;
-    const match = users.find((u) => u.email === activeSessionEmail);
-    return match ? toAuthUser(match) : null;
-  }, [users, activeSessionEmail]);
+  // Subscribe to Firebase Auth state (Auth Readiness Gate)
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      setFirebaseUser(fbUser);
+      if (!fbUser) {
+        setCurrentUser(null);
+        setItems(PREVIEW_ITEMS);
+        setRequests([]);
+        setOrgNeeds(PREVIEW_ORG_NEEDS);
+        setCategoryRequests(PREVIEW_CATEGORY_REQUESTS);
+        setSavedHistory([]);
+        savedEntryIdsRef.current = new Set();
+        setAuthReady(true);
+        setDbLoaded(true);
+        return;
+      }
+
+      const uid = fbUser.uid;
+      const userDocRef = doc(db, 'users', uid);
+      const privateDocRef = doc(db, 'users', uid, 'private', 'info');
+      const pendingMeta = pendingSignInMetaRef.current;
+      pendingSignInMetaRef.current = null;
+
+      try {
+        const snap = await getDoc(userDocRef);
+        if (snap.exists()) {
+          const data = snap.data();
+          const resolvedUser: AuthUser = {
+            id: uid,
+            name: typeof data.name === 'string' && data.name.trim() ? data.name : fbUser.displayName || 'ReLife Member',
+            email: fbUser.email || '',
+            accountType: data.accountType === 'organisation' ? 'organisation' : 'user',
+          };
+          if (typeof data.autoSaveEnabled === 'boolean') {
+            setAutoSaveEnabledState(data.autoSaveEnabled);
+          }
+          setCurrentUser(resolvedUser);
+
+          // Sync email in private doc if missing
+          const privSnap = await getDoc(privateDocRef);
+          if (!privSnap.exists() && fbUser.email) {
+            await setDoc(privateDocRef, {
+              uid,
+              email: sanitizeString(fbUser.email, BLUEPRINT_LIMITS.emailMax),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } else {
+          const initialName =
+            sanitizeString(pendingMeta?.customName, BLUEPRINT_LIMITS.userNameMax) ||
+            sanitizeString(fbUser.displayName, BLUEPRINT_LIMITS.userNameMax) ||
+            'ReLife Member';
+          const initialType: AccountType =
+            pendingMeta?.accountType === 'organisation' ? 'organisation' : 'user';
+          const email = sanitizeString(fbUser.email || `${uid}@relife.app`, BLUEPRINT_LIMITS.emailMax);
+
+          const batch = writeBatch(db);
+          batch.set(userDocRef, {
+            uid,
+            name: initialName,
+            accountType: initialType,
+            autoSaveEnabled: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.set(privateDocRef, {
+            uid,
+            email,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+
+          setAutoSaveEnabledState(true);
+          setCurrentUser({
+            id: uid,
+            name: initialName,
+            email: fbUser.email || '',
+            accountType: initialType,
+          });
+        }
+      } catch (err) {
+        console.error('Failed to load user profile:', err);
+        setCurrentUser({
+          id: uid,
+          name: fbUser.displayName || 'ReLife Member',
+          email: fbUser.email || '',
+          accountType: pendingMeta?.accountType ?? 'user',
+        });
+      } finally {
+        setAuthReady(true);
+        setDbLoaded(true);
+      }
+    });
+
+    return unsubscribe;
+  }, []);
+
+  // Firestore real-time listeners (strictly gated on authReady && firebaseUser)
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!authReady || !uid) return;
+
+    // 1. User profile live sync
+    const unsubProfile = onSnapshot(
+      doc(db, 'users', uid),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data();
+        setCurrentUser((prev) => ({
+          id: uid,
+          name:
+            typeof data.name === 'string' && data.name.trim()
+              ? data.name
+              : prev?.name || firebaseUser.displayName || 'ReLife Member',
+          email: firebaseUser.email || prev?.email || '',
+          accountType: data.accountType === 'organisation' ? 'organisation' : 'user',
+        }));
+        if (typeof data.autoSaveEnabled === 'boolean') {
+          setAutoSaveEnabledState(data.autoSaveEnabled);
+        }
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+      }
+    );
+
+    // 2. Saved entries (drafts, reports, reuse/repair/recycle plans)
+    const savedPath = `users/${uid}/savedEntries`;
+    const savedQ = query(
+      collection(db, 'users', uid, 'savedEntries'),
+      orderBy('updatedAt', 'desc'),
+      limit(50)
+    );
+    const unsubSaved = onSnapshot(
+      savedQ,
+      (snap) => {
+        const list: SavedHistoryEntry[] = [];
+        const ids = new Set<string>();
+        snap.forEach((d) => {
+          const data = d.data();
+          ids.add(d.id);
+          const cachedPhoto = photoCacheRef.current[d.id];
+          list.push({
+            id: d.id,
+            title: String(data.title || 'Untitled Item'),
+            category: data.category,
+            condition: data.condition,
+            intent: data.intent,
+            location: String(data.location || ''),
+            clearByDeadline:
+              typeof data.clearByDeadline === 'string' ? data.clearByDeadline : undefined,
+            description: String(data.description || ''),
+            photoUri: cachedPhoto?.photoUri,
+            photoBase64: cachedPhoto?.photoBase64,
+            photoMimeType: cachedPhoto?.photoMimeType,
+            report: (data.report as ItemAnalysisResult | undefined) ?? null,
+            step: data.step === 'report' ? 'report' : 'form',
+            savedMode: data.savedMode === 'auto' ? 'auto' : 'manual',
+            updatedAt: timestampToIso(data.updatedAt),
+          });
+        });
+        savedEntryIdsRef.current = ids;
+        setSavedHistory(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, savedPath);
+      }
+    );
+
+    // 3. Items (merge available community items + user's own items)
+    let availableList: ReLifeItem[] = [];
+    let myList: ReLifeItem[] = [];
+    const mergeItems = () => {
+      const map = new Map<string, ReLifeItem>();
+      for (const item of [...myList, ...availableList]) {
+        const cached = photoCacheRef.current[item.id];
+        map.set(item.id, cached?.photoUri ? { ...item, photoUri: cached.photoUri } : item);
+      }
+      const merged = Array.from(map.values()).sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt)
+      );
+      setItems(merged);
+    };
+
+    const mapItemDoc = (d: { id: string; data: () => Record<string, unknown> }): ReLifeItem => {
+      const data = d.data();
+      return {
+        id: d.id,
+        title: String(data.title || ''),
+        category: data.category as ItemCategory,
+        condition: data.condition as ItemCondition,
+        intent: data.intent as ItemIntent,
+        location: String(data.location || ''),
+        clearByDeadline:
+          typeof data.clearByDeadline === 'string' ? data.clearByDeadline : undefined,
+        description: String(data.description || ''),
+        publisherName: String(data.publisherName || 'ReLife Member'),
+        publisherUid: String(data.publisherUid || ''),
+        status: data.status === 'claimed' ? 'claimed' : 'available',
+        createdAt: timestampToIso(data.createdAt),
+      };
+    };
+
+    const unsubAvailItems = onSnapshot(
+      query(collection(db, 'items'), where('status', '==', 'available'), limit(50)),
+      (snap) => {
+        availableList = snap.docs.map(mapItemDoc);
+        mergeItems();
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'items');
+      }
+    );
+
+    const unsubMyItems = onSnapshot(
+      query(collection(db, 'items'), where('publisherUid', '==', uid), limit(50)),
+      (snap) => {
+        myList = snap.docs.map(mapItemDoc);
+        mergeItems();
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'items');
+      }
+    );
+
+    // 4. Requests (requesterUid == uid OR itemOwnerUid == uid)
+    let sentReqs: ReLifeRequest[] = [];
+    let incomingReqs: ReLifeRequest[] = [];
+    const mergeRequests = () => {
+      const map = new Map<string, ReLifeRequest>();
+      for (const req of [...sentReqs, ...incomingReqs]) {
+        map.set(req.id, req);
+      }
+      setRequests(
+        Array.from(map.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      );
+    };
+
+    const mapRequestDoc = (d: { id: string; data: () => Record<string, unknown> }): ReLifeRequest => {
+      const data = d.data();
+      return {
+        id: d.id,
+        itemId: String(data.itemId || ''),
+        itemTitle: String(data.itemTitle || ''),
+        itemOwnerUid: String(data.itemOwnerUid || ''),
+        requesterUid: String(data.requesterUid || ''),
+        requesterName: String(data.requesterName || ''),
+        requesterType: data.requesterType === 'organisation' ? 'organisation' : 'user',
+        message: String(data.message || ''),
+        status: (data.status as ReLifeRequest['status']) || 'pending',
+        createdAt: timestampToIso(data.createdAt),
+      };
+    };
+
+    const unsubSentReqs = onSnapshot(
+      query(collection(db, 'requests'), where('requesterUid', '==', uid), limit(50)),
+      (snap) => {
+        sentReqs = snap.docs.map(mapRequestDoc);
+        mergeRequests();
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'requests');
+      }
+    );
+
+    const unsubIncomingReqs = onSnapshot(
+      query(collection(db, 'requests'), where('itemOwnerUid', '==', uid), limit(50)),
+      (snap) => {
+        incomingReqs = snap.docs.map(mapRequestDoc);
+        mergeRequests();
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'requests');
+      }
+    );
+
+    // 5. Category requests (open OR requesterUid == uid)
+    let openCatReqs: CategoryItemRequest[] = [];
+    let myCatReqs: CategoryItemRequest[] = [];
+    const mergeCatReqs = () => {
+      const map = new Map<string, CategoryItemRequest>();
+      for (const req of [...myCatReqs, ...openCatReqs]) {
+        map.set(req.id, req);
+      }
+      setCategoryRequests(
+        Array.from(map.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      );
+    };
+
+    const mapCatReqDoc = (d: {
+      id: string;
+      data: () => Record<string, unknown>;
+    }): CategoryItemRequest => {
+      const data = d.data();
+      return {
+        id: d.id,
+        requesterUid: String(data.requesterUid || ''),
+        requesterName: String(data.requesterName || ''),
+        requesterType: data.requesterType === 'organisation' ? 'organisation' : 'user',
+        title: String(data.title || ''),
+        categories: Array.isArray(data.categories) ? (data.categories as RequestCategoryName[]) : [],
+        specificItems: Array.isArray(data.specificItems) ? (data.specificItems as string[]) : [],
+        urgency: (data.urgency as RequestUrgency) || 'Medium',
+        preferredCondition: String(data.preferredCondition || 'Good / Working'),
+        location: String(data.location || ''),
+        notes: String(data.notes || ''),
+        status: data.status === 'fulfilled' ? 'fulfilled' : 'open',
+        createdAt: timestampToIso(data.createdAt),
+      };
+    };
+
+    const unsubOpenCatReqs = onSnapshot(
+      query(collection(db, 'categoryRequests'), where('status', '==', 'open'), limit(50)),
+      (snap) => {
+        openCatReqs = snap.docs.map(mapCatReqDoc);
+        mergeCatReqs();
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'categoryRequests');
+      }
+    );
+
+    const unsubMyCatReqs = onSnapshot(
+      query(collection(db, 'categoryRequests'), where('requesterUid', '==', uid), limit(50)),
+      (snap) => {
+        myCatReqs = snap.docs.map(mapCatReqDoc);
+        mergeCatReqs();
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'categoryRequests');
+      }
+    );
+
+    // 6. Organisation needs (isPublic == true)
+    const unsubOrgNeeds = onSnapshot(
+      query(collection(db, 'orgNeeds'), where('isPublic', '==', true), limit(50)),
+      (snap) => {
+        const list: OrganisationNeed[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            orgUid: String(data.orgUid || ''),
+            orgName: String(data.orgName || ''),
+            category: data.category as ItemCategory,
+            needTitle: String(data.needTitle || ''),
+            notes: typeof data.notes === 'string' ? data.notes : undefined,
+            createdAt: timestampToIso(data.createdAt),
+          };
+        });
+        setOrgNeeds(list.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'orgNeeds');
+      }
+    );
+
+    return () => {
+      unsubProfile();
+      unsubSaved();
+      unsubAvailItems();
+      unsubMyItems();
+      unsubSentReqs();
+      unsubIncomingReqs();
+      unsubOpenCatReqs();
+      unsubMyCatReqs();
+      unsubOrgNeeds();
+    };
+  }, [authReady, firebaseUser]);
+
+  // Attach cached local thumbnails if photoCache updates after items load
+  const itemsWithPhotos = useMemo(
+    () =>
+      items.map((item) => {
+        const cached = photoCache[item.id];
+        return cached?.photoUri && !item.photoUri
+          ? { ...item, photoUri: cached.photoUri }
+          : item;
+      }),
+    [items, photoCache]
+  );
+
+  const savedHistoryWithPhotos = useMemo(
+    () =>
+      savedHistory.map((entry) => {
+        const cached = photoCache[entry.id];
+        if (!cached) return entry;
+        return {
+          ...entry,
+          photoUri: entry.photoUri || cached.photoUri,
+          photoBase64: entry.photoBase64 || cached.photoBase64,
+          photoMimeType: entry.photoMimeType || cached.photoMimeType,
+        };
+      }),
+    [savedHistory, photoCache]
+  );
 
   const accountType: AccountType = currentUser?.accountType ?? 'user';
   const userName = currentUser?.name ?? 'Guest';
-
-  const savedHistory = useMemo(() => {
-    if (!currentUser) return [];
-    return savedHistoryByEmail[currentUser.email] ?? [];
-  }, [currentUser, savedHistoryByEmail]);
 
   const openAuthModal = useCallback((options?: AuthPromptOptions) => {
     setAuthModalDefaultType(options?.defaultAccountType ?? 'user');
@@ -519,230 +904,333 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
     onAuthSuccessRef.current = undefined;
   }, []);
 
-  const registerAccount = useCallback(
-    (input: RegisterInput): AuthResult => {
-      const cleanEmail = input.email.trim().toLowerCase();
-      const cleanName = input.name.trim();
-
-      if (!cleanName) {
-        return { ok: false, error: 'Please enter your name.' };
-      }
-      if (!cleanEmail || !cleanEmail.includes('@')) {
-        return { ok: false, error: 'Please enter a valid email address.' };
-      }
-
-      const existing = users.find((u) => u.email === cleanEmail);
-      if (existing) {
-        return {
-          ok: false,
-          error: 'An account with this email already exists. Please log in instead.',
-        };
-      }
-
-      const record: StoredUserRecord = {
-        id: `user-${Date.now()}`,
-        name: cleanName,
-        email: cleanEmail,
-        passwordHash: hashPassword(cleanEmail, input.password),
-        accountType: input.accountType,
-        createdAt: new Date().toISOString(),
+  const signInWithGoogle = useCallback(
+    async (options?: {
+      accountType?: AccountType;
+      customName?: string;
+    }): Promise<AuthResult> => {
+      pendingSignInMetaRef.current = {
+        accountType: options?.accountType,
+        customName: options?.customName,
       };
+      try {
+        const cred = await signInWithPopup(auth, googleProvider);
+        const fbUser = cred.user;
+        const uid = fbUser.uid;
+        const userDocRef = doc(db, 'users', uid);
+        const privateDocRef = doc(db, 'users', uid, 'private', 'info');
 
-      const nextUser = toAuthUser(record);
-      setUsers((prev) => [record, ...prev]);
-      setActiveSessionEmail(cleanEmail);
-      setAuthModalVisible(false);
+        let resolvedUser: AuthUser;
+        const snap = await getDoc(userDocRef);
+        if (snap.exists()) {
+          const data = snap.data();
+          const chosenType = options?.accountType;
+          const chosenName = sanitizeString(options?.customName, BLUEPRINT_LIMITS.userNameMax);
+          const nextAccountType: AccountType =
+            chosenType ?? (data.accountType === 'organisation' ? 'organisation' : 'user');
+          const nextName =
+            chosenName ||
+            (typeof data.name === 'string' && data.name.trim()
+              ? data.name
+              : fbUser.displayName || 'ReLife Member');
 
-      const callback = onAuthSuccessRef.current;
-      onAuthSuccessRef.current = undefined;
-      if (callback) {
-        callback(nextUser);
+          if (chosenType || chosenName) {
+            await updateDoc(userDocRef, {
+              name: nextName,
+              accountType: nextAccountType,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          resolvedUser = {
+            id: uid,
+            name: nextName,
+            email: fbUser.email || '',
+            accountType: nextAccountType,
+          };
+        } else {
+          const nextName =
+            sanitizeString(options?.customName, BLUEPRINT_LIMITS.userNameMax) ||
+            sanitizeString(fbUser.displayName, BLUEPRINT_LIMITS.userNameMax) ||
+            'ReLife Member';
+          const nextType: AccountType =
+            options?.accountType === 'organisation' ? 'organisation' : 'user';
+          const email = sanitizeString(
+            fbUser.email || `${uid}@relife.app`,
+            BLUEPRINT_LIMITS.emailMax
+          );
+
+          const batch = writeBatch(db);
+          batch.set(userDocRef, {
+            uid,
+            name: nextName,
+            accountType: nextType,
+            autoSaveEnabled: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.set(privateDocRef, {
+            uid,
+            email,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+
+          resolvedUser = {
+            id: uid,
+            name: nextName,
+            email: fbUser.email || '',
+            accountType: nextType,
+          };
+        }
+
+        setCurrentUser(resolvedUser);
+        setAuthModalVisible(false);
+
+        const callback = onAuthSuccessRef.current;
+        onAuthSuccessRef.current = undefined;
+        if (callback) {
+          callback(resolvedUser);
+        }
+        return { ok: true, user: resolvedUser };
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Google sign-in was cancelled or failed.';
+        return { ok: false, error: msg };
       }
-
-      return { ok: true, user: nextUser };
     },
-    [users]
-  );
-
-  const loginAccount = useCallback(
-    (input: LoginInput): AuthResult => {
-      const cleanEmail = input.email.trim().toLowerCase();
-      if (!cleanEmail || !cleanEmail.includes('@')) {
-        return { ok: false, error: 'Please enter a valid email address.' };
-      }
-
-      const existing = users.find((u) => u.email === cleanEmail);
-      if (!existing) {
-        return {
-          ok: false,
-          error: 'No account found for this email. Please sign up first.',
-        };
-      }
-
-      const candidateHash = hashPassword(cleanEmail, input.password);
-      if (candidateHash !== existing.passwordHash) {
-        return { ok: false, error: 'Incorrect password. Please try again.' };
-      }
-
-      const nextUser = toAuthUser(existing);
-      setActiveSessionEmail(cleanEmail);
-      setAuthModalVisible(false);
-
-      const callback = onAuthSuccessRef.current;
-      onAuthSuccessRef.current = undefined;
-      if (callback) {
-        callback(nextUser);
-      }
-
-      return { ok: true, user: nextUser };
-    },
-    [users]
+    []
   );
 
   const signOut = useCallback(() => {
-    setActiveSessionEmail(null);
+    void fbSignOut(auth);
   }, []);
 
   const setAccountType = useCallback(
     (nextType: AccountType) => {
-      if (!activeSessionEmail) return;
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.email === activeSessionEmail ? { ...u, accountType: nextType } : u
-        )
-      );
+      if (!currentUser) return;
+      const uid = currentUser.id;
+      setCurrentUser((prev) => (prev ? { ...prev, accountType: nextType } : prev));
+      updateDoc(doc(db, 'users', uid), {
+        accountType: nextType,
+        updatedAt: serverTimestamp(),
+      }).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`));
     },
-    [activeSessionEmail]
+    [currentUser]
+  );
+
+  const setAutoSaveEnabled = useCallback(
+    (enabled: boolean) => {
+      setAutoSaveEnabledState(enabled);
+      if (!currentUser) return;
+      const uid = currentUser.id;
+      updateDoc(doc(db, 'users', uid), {
+        autoSaveEnabled: enabled,
+        updatedAt: serverTimestamp(),
+      }).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`));
+    },
+    [currentUser]
   );
 
   const addOrgNeed = useCallback(
     (input: { category: ItemCategory; needTitle: string; notes?: string }) => {
       if (!currentUser) return;
-      const newNeed: OrganisationNeed = {
-        id: `need-${Date.now()}`,
-        orgName: currentUser.name,
-        orgEmail: currentUser.email,
+      const needId = makeSafeDocId('need');
+      const cleanTitle = sanitizeString(input.needTitle, BLUEPRINT_LIMITS.needTitleMax);
+      if (!cleanTitle) return;
+      const cleanNotes = sanitizeString(input.notes, BLUEPRINT_LIMITS.needNotesMax);
+
+      const payload: Record<string, unknown> = {
+        id: needId,
+        orgUid: currentUser.id,
+        orgName: sanitizeString(currentUser.name, BLUEPRINT_LIMITS.userNameMax) || 'Organisation',
         category: input.category,
-        needTitle: input.needTitle.trim(),
-        notes: input.notes?.trim() || undefined,
-        createdAt: new Date().toISOString(),
+        needTitle: cleanTitle,
+        isPublic: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       };
-      setOrgNeeds((prev) => [newNeed, ...prev]);
+      if (cleanNotes) {
+        payload.notes = cleanNotes;
+      }
+
+      setDoc(doc(db, 'orgNeeds', needId), payload).catch((err) =>
+        handleFirestoreError(err, OperationType.CREATE, `orgNeeds/${needId}`)
+      );
     },
     [currentUser]
   );
 
   const addItem = useCallback(
     (input: AddItemInput): { item: ReLifeItem; matchedOrgName: string | null } => {
-      const publisherEmail = currentUser?.email ?? 'guest@relife.local';
+      const itemId = makeSafeDocId('item');
+      const uid = currentUser?.id;
+      const cleanTitle = sanitizeString(input.title, BLUEPRINT_LIMITS.titleMax) || 'Pre-loved Item';
+      const cleanLocation = sanitizeString(input.location, BLUEPRINT_LIMITS.locationMax);
+      const cleanDeadline = sanitizeString(input.clearByDeadline, BLUEPRINT_LIMITS.deadlineMax);
+      const cleanDesc = sanitizeString(input.description, BLUEPRINT_LIMITS.descriptionMax);
+      const cleanPublisherName =
+        sanitizeString(currentUser?.name, BLUEPRINT_LIMITS.userNameMax) || 'ReLife Member';
+
       const newItem: ReLifeItem = {
-        id: `item-${Date.now()}`,
-        title: input.title.trim(),
+        id: itemId,
+        title: cleanTitle,
         category: input.category,
         condition: input.condition,
         intent: 'Donate',
-        location: input.location.trim(),
-        clearByDeadline: input.clearByDeadline?.trim() || undefined,
-        description: input.description.trim(),
+        location: cleanLocation,
+        clearByDeadline: cleanDeadline || undefined,
+        description: cleanDesc,
         photoUri: input.photoUri,
-        publisherName: currentUser?.name ?? 'ReLife Member',
-        publisherEmail,
+        publisherName: cleanPublisherName,
+        publisherUid: uid,
         status: 'available',
         createdAt: new Date().toISOString(),
       };
-      setItems((prev) => [newItem, ...prev]);
 
-      // Auto-match Donate items with an organisation requesting the same category
-      const matchedNeed = orgNeeds.find(
-        (need) => need.category === newItem.category && need.orgEmail !== publisherEmail
-      );
-
-      if (matchedNeed) {
-        const autoMatchRequest: ReLifeRequest = {
-          id: `match-${Date.now()}`,
-          itemId: newItem.id,
-          itemTitle: newItem.title,
-          requesterName: matchedNeed.orgName,
-          requesterEmail: matchedNeed.orgEmail,
-          requesterType: 'organisation',
-          message: `Auto-matched with organisation need: "${matchedNeed.needTitle}"`,
-          isAutoMatch: true,
-          status: 'pending',
-          createdAt: new Date().toISOString(),
-        };
-        setRequests((prev) => [autoMatchRequest, ...prev]);
-        return { item: newItem, matchedOrgName: matchedNeed.orgName };
+      if (input.photoUri) {
+        cacheLocalPhoto(itemId, { photoUri: input.photoUri });
       }
 
-      return { item: newItem, matchedOrgName: null };
+      if (uid) {
+        const payload: Record<string, unknown> = {
+          id: itemId,
+          title: cleanTitle,
+          category: input.category,
+          condition: input.condition,
+          intent: 'Donate',
+          location: cleanLocation,
+          description: cleanDesc,
+          publisherName: cleanPublisherName,
+          publisherUid: uid,
+          status: 'available',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (cleanDeadline) {
+          payload.clearByDeadline = cleanDeadline;
+        }
+        setDoc(doc(db, 'items', itemId), payload).catch((err) =>
+          handleFirestoreError(err, OperationType.CREATE, `items/${itemId}`)
+        );
+      }
+
+      const matchedNeed = orgNeeds.find(
+        (need) => need.category === newItem.category && need.orgUid !== uid
+      );
+
+      return { item: newItem, matchedOrgName: matchedNeed ? matchedNeed.orgName : null };
     },
-    [currentUser, orgNeeds]
+    [currentUser, orgNeeds, cacheLocalPhoto]
   );
 
-  const updateItem = useCallback((id: string, input: AddItemInput) => {
-    const cleanTitle = input.title.trim();
-    setItems((prev) =>
-      prev.map((item) =>
-        item.id === id
-          ? {
-              ...item,
-              title: cleanTitle,
-              category: input.category,
-              condition: input.condition,
-              intent: input.intent,
-              location: input.location.trim(),
-              clearByDeadline: input.clearByDeadline?.trim() || undefined,
-              description: input.description.trim(),
-              photoUri: input.photoUri ?? item.photoUri,
-            }
-          : item
-      )
-    );
-    setRequests((prev) =>
-      prev.map((req) => (req.itemId === id ? { ...req, itemTitle: cleanTitle } : req))
-    );
-  }, []);
+  const updateItem = useCallback(
+    (id: string, input: AddItemInput) => {
+      if (!currentUser) return;
+      const cleanTitle = sanitizeString(input.title, BLUEPRINT_LIMITS.titleMax) || 'Pre-loved Item';
+      const cleanLocation = sanitizeString(input.location, BLUEPRINT_LIMITS.locationMax);
+      const cleanDeadline = sanitizeString(input.clearByDeadline, BLUEPRINT_LIMITS.deadlineMax);
+      const cleanDesc = sanitizeString(input.description, BLUEPRINT_LIMITS.descriptionMax);
 
-  const deleteItem = useCallback((id: string) => {
-    setItems((prev) => prev.filter((item) => item.id !== id));
-    setRequests((prev) => prev.filter((req) => req.itemId !== id));
-  }, []);
+      if (input.photoUri) {
+        cacheLocalPhoto(id, { photoUri: input.photoUri });
+      }
+
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'items', id), {
+        title: cleanTitle,
+        category: input.category,
+        condition: input.condition,
+        intent: input.intent,
+        location: cleanLocation,
+        clearByDeadline: cleanDeadline ? cleanDeadline : deleteField(),
+        description: cleanDesc,
+        updatedAt: serverTimestamp(),
+      });
+
+      for (const req of requests) {
+        if (req.itemId === id && req.itemOwnerUid === currentUser.id && req.status === 'pending') {
+          batch.update(doc(db, 'requests', req.id), {
+            itemTitle: cleanTitle,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      batch.commit().catch((err) =>
+        handleFirestoreError(err, OperationType.UPDATE, `items/${id}`)
+      );
+    },
+    [currentUser, requests, cacheLocalPhoto]
+  );
+
+  const deleteItem = useCallback(
+    (id: string) => {
+      if (!currentUser) return;
+      cacheLocalPhoto(id, null);
+
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'items', id));
+      for (const req of requests) {
+        if (
+          req.itemId === id &&
+          (req.itemOwnerUid === currentUser.id || req.requesterUid === currentUser.id)
+        ) {
+          batch.delete(doc(db, 'requests', req.id));
+        }
+      }
+      batch.commit().catch((err) =>
+        handleFirestoreError(err, OperationType.DELETE, `items/${id}`)
+      );
+    },
+    [currentUser, requests, cacheLocalPhoto]
+  );
 
   const createRequest = useCallback(
     (itemId: string, message: string, requesterOverride?: AuthUser): boolean => {
       const actor = requesterOverride ?? currentUser;
-      if (!actor) {
-        return false;
-      }
+      if (!actor) return false;
 
       const item = items.find((i) => i.id === itemId);
-      if (!item || item.status !== 'available') {
+      if (!item || item.status !== 'available' || !item.publisherUid) {
+        return false;
+      }
+      if (item.publisherUid === actor.id) {
         return false;
       }
 
-      if (item.publisherEmail === actor.email) {
-        return false;
-      }
+      const reqId = makeSafeDocId('req');
+      const cleanTitle = sanitizeString(item.title, BLUEPRINT_LIMITS.titleMax) || 'Item';
+      const cleanMsg = sanitizeString(message, BLUEPRINT_LIMITS.messageMax);
+      const cleanReqName =
+        sanitizeString(actor.name, BLUEPRINT_LIMITS.userNameMax) || 'ReLife Member';
 
-      const newRequest: ReLifeRequest = {
-        id: `req-${Date.now()}`,
+      setDoc(doc(db, 'requests', reqId), {
+        id: reqId,
         itemId,
-        itemTitle: item.title,
-        requesterName: actor.name,
-        requesterEmail: actor.email,
+        itemTitle: cleanTitle,
+        itemOwnerUid: item.publisherUid,
+        requesterUid: actor.id,
+        requesterName: cleanReqName,
         requesterType: actor.accountType,
-        message: message.trim(),
+        message: cleanMsg,
         status: 'pending',
-        createdAt: new Date().toISOString(),
-      };
-      setRequests((prev) => [newRequest, ...prev]);
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch((err) =>
+        handleFirestoreError(err, OperationType.CREATE, `requests/${reqId}`)
+      );
+
       return true;
     },
     [items, currentUser]
   );
 
   const deleteRequest = useCallback((requestId: string) => {
-    setRequests((prev) => prev.filter((req) => req.id !== requestId));
+    deleteDoc(doc(db, 'requests', requestId)).catch((err) =>
+      handleFirestoreError(err, OperationType.DELETE, `requests/${requestId}`)
+    );
   }, []);
 
   const updateRequestStatus = useCallback(
@@ -750,32 +1238,61 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
       const target = requests.find((r) => r.id === requestId);
       if (!target) return;
 
-      setRequests((prev) =>
-        prev.map((r) => (r.id === requestId ? { ...r, status } : r))
-      );
-
       if (status === 'approved') {
-        setItems((prev) =>
-          prev.map((i) => (i.id === target.itemId ? { ...i, status: 'claimed' } : i))
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'items', target.itemId), {
+          status: 'claimed',
+          updatedAt: serverTimestamp(),
+        });
+        batch.update(doc(db, 'requests', requestId), {
+          status: 'approved',
+          updatedAt: serverTimestamp(),
+        });
+        batch.commit().catch((err) =>
+          handleFirestoreError(err, OperationType.UPDATE, `requests/${requestId}`)
         );
+        return;
       }
+
+      updateDoc(doc(db, 'requests', requestId), {
+        status: 'declined',
+        updatedAt: serverTimestamp(),
+      }).catch((err) =>
+        handleFirestoreError(err, OperationType.UPDATE, `requests/${requestId}`)
+      );
     },
     [requests]
   );
 
   const upsertSavedHistory = useCallback(
     (input: SaveHistoryInput): SavedHistoryEntry => {
-      const ownerKey = currentUser?.email ?? 'guest';
-      const entryId = input.id || `draft-${Date.now()}`;
-      const entry: SavedHistoryEntry = {
+      const entryId = input.id
+        ? normalizeDocId(input.id, 'draft')
+        : makeSafeDocId('draft');
+
+      const cleanTitle = sanitizeString(input.title, BLUEPRINT_LIMITS.titleMax) || 'Untitled Item';
+      const cleanLocation = sanitizeString(input.location, BLUEPRINT_LIMITS.locationMax);
+      const cleanDeadline = sanitizeString(input.clearByDeadline, BLUEPRINT_LIMITS.deadlineMax);
+      const cleanDesc = sanitizeString(input.description, BLUEPRINT_LIMITS.descriptionMax);
+      const cleanReport = sanitizeReportForFirestore(input.report);
+
+      if (input.photoUri || input.photoBase64) {
+        cacheLocalPhoto(entryId, {
+          photoUri: input.photoUri,
+          photoBase64: input.photoBase64,
+          photoMimeType: input.photoMimeType,
+        });
+      }
+
+      const localEntry: SavedHistoryEntry = {
         id: entryId,
-        title: input.title.trim() || 'Untitled Item',
+        title: cleanTitle,
         category: input.category,
         condition: input.condition,
         intent: input.intent,
-        location: input.location,
-        clearByDeadline: input.clearByDeadline,
-        description: input.description,
+        location: cleanLocation,
+        clearByDeadline: cleanDeadline || undefined,
+        description: cleanDesc,
         photoUri: input.photoUri,
         photoBase64: input.photoBase64,
         photoMimeType: input.photoMimeType,
@@ -785,84 +1302,187 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
         updatedAt: new Date().toISOString(),
       };
 
-      setSavedHistoryByEmail((prev) => {
-        const list = prev[ownerKey] ?? [];
-        const exists = list.some((item) => item.id === entryId);
-        const nextList = exists
-          ? [entry, ...list.filter((item) => item.id !== entryId)]
-          : [entry, ...list];
-        return { ...prev, [ownerKey]: nextList };
-      });
+      const uid = currentUser?.id;
+      if (uid) {
+        const ref = doc(db, 'users', uid, 'savedEntries', entryId);
+        const alreadyExists = savedEntryIdsRef.current.has(entryId);
+        if (alreadyExists) {
+          const updatePayload: Record<string, unknown> = {
+            title: cleanTitle,
+            category: input.category,
+            condition: input.condition,
+            intent: input.intent,
+            location: cleanLocation,
+            clearByDeadline: cleanDeadline ? cleanDeadline : deleteField(),
+            description: cleanDesc,
+            report: cleanReport ? cleanReport : deleteField(),
+            step: input.step,
+            savedMode: input.savedMode,
+            updatedAt: serverTimestamp(),
+          };
+          updateDoc(ref, updatePayload).catch((err) =>
+            handleFirestoreError(
+              err,
+              OperationType.UPDATE,
+              `users/${uid}/savedEntries/${entryId}`
+            )
+          );
+        } else {
+          savedEntryIdsRef.current.add(entryId);
+          const createPayload: Record<string, unknown> = {
+            id: entryId,
+            ownerUid: uid,
+            title: cleanTitle,
+            category: input.category,
+            condition: input.condition,
+            intent: input.intent,
+            location: cleanLocation,
+            description: cleanDesc,
+            step: input.step,
+            savedMode: input.savedMode,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (cleanDeadline) createPayload.clearByDeadline = cleanDeadline;
+          if (cleanReport) createPayload.report = cleanReport;
+          setDoc(ref, createPayload).catch((err) =>
+            handleFirestoreError(
+              err,
+              OperationType.CREATE,
+              `users/${uid}/savedEntries/${entryId}`
+            )
+          );
+        }
+      }
 
-      return entry;
+      return localEntry;
     },
-    [currentUser]
+    [currentUser, cacheLocalPhoto]
   );
 
   const deleteSavedHistory = useCallback(
     (id: string) => {
-      const ownerKey = currentUser?.email ?? 'guest';
-      setSavedHistoryByEmail((prev) => {
-        const list = prev[ownerKey] ?? [];
-        return { ...prev, [ownerKey]: list.filter((item) => item.id !== id) };
-      });
+      cacheLocalPhoto(id, null);
+      const uid = currentUser?.id;
+      if (!uid) return;
+      savedEntryIdsRef.current.delete(id);
+      deleteDoc(doc(db, 'users', uid, 'savedEntries', id)).catch((err) =>
+        handleFirestoreError(err, OperationType.DELETE, `users/${uid}/savedEntries/${id}`)
+      );
     },
-    [currentUser]
+    [currentUser, cacheLocalPhoto]
   );
 
   const updateRequestMessage = useCallback((requestId: string, message: string) => {
-    setRequests((prev) =>
-      prev.map((r) => (r.id === requestId ? { ...r, message: message.trim() } : r))
+    updateDoc(doc(db, 'requests', requestId), {
+      message: sanitizeString(message, BLUEPRINT_LIMITS.messageMax),
+      updatedAt: serverTimestamp(),
+    }).catch((err) =>
+      handleFirestoreError(err, OperationType.UPDATE, `requests/${requestId}`)
     );
   }, []);
 
   const cancelRequest = useCallback((requestId: string) => {
-    setRequests((prev) =>
-      prev.map((r) => (r.id === requestId ? { ...r, status: 'cancelled' } : r))
+    updateDoc(doc(db, 'requests', requestId), {
+      status: 'cancelled',
+      updatedAt: serverTimestamp(),
+    }).catch((err) =>
+      handleFirestoreError(err, OperationType.UPDATE, `requests/${requestId}`)
     );
   }, []);
 
   const createCategoryRequest = useCallback(
     (input: CreateCategoryRequestInput): CategoryItemRequest => {
       const actor = input.requesterOverride ?? currentUser;
+      const catReqId = makeSafeDocId('catreq');
+      const cleanCategories = input.categories
+        .slice(0, BLUEPRINT_LIMITS.categoriesMax)
+        .map((c) => sanitizeString(c, BLUEPRINT_LIMITS.categoryLabelMax) as RequestCategoryName)
+        .filter(Boolean);
+      const cleanSpecific = input.specificItems
+        .slice(0, BLUEPRINT_LIMITS.specificItemsMax)
+        .map((s) => sanitizeString(s, BLUEPRINT_LIMITS.specificItemLabelMax))
+        .filter(Boolean);
+
       const cleanTitle =
-        input.title.trim() || `${input.categories.join(' & ')} Needed`;
+        sanitizeString(input.title, BLUEPRINT_LIMITS.titleMax) ||
+        sanitizeString(`${cleanCategories.join(' & ')} Needed`, BLUEPRINT_LIMITS.titleMax) ||
+        'Items Needed';
+      const cleanReqName =
+        sanitizeString(actor?.name, BLUEPRINT_LIMITS.userNameMax) || 'Community Requester';
+      const cleanCondition =
+        sanitizeString(input.preferredCondition, BLUEPRINT_LIMITS.preferredConditionMax) ||
+        'Good / Working';
+      const cleanLocation = sanitizeString(input.location, BLUEPRINT_LIMITS.locationMax);
+      const cleanNotes = sanitizeString(input.notes, BLUEPRINT_LIMITS.notesMax);
 
       const nextReq: CategoryItemRequest = {
-        id: `catreq-${Date.now()}`,
-        requesterName: actor?.name ?? 'Community Requester',
+        id: catReqId,
+        requesterUid: actor?.id,
+        requesterName: cleanReqName,
         requesterType: actor?.accountType ?? accountType,
         title: cleanTitle,
-        categories: input.categories,
-        specificItems: input.specificItems,
+        categories: cleanCategories,
+        specificItems: cleanSpecific,
         urgency: input.urgency,
-        preferredCondition: input.preferredCondition,
-        location: input.location.trim(),
-        notes: input.notes.trim(),
+        preferredCondition: cleanCondition,
+        location: cleanLocation,
+        notes: cleanNotes,
         status: 'open',
         createdAt: new Date().toISOString(),
       };
-      setCategoryRequests((prev) => [nextReq, ...prev]);
+
+      if (actor?.id && cleanCategories.length > 0) {
+        setDoc(doc(db, 'categoryRequests', catReqId), {
+          id: catReqId,
+          requesterUid: actor.id,
+          requesterName: cleanReqName,
+          requesterType: actor.accountType,
+          title: cleanTitle,
+          categories: cleanCategories,
+          specificItems: cleanSpecific,
+          urgency: input.urgency,
+          preferredCondition: cleanCondition,
+          location: cleanLocation,
+          notes: cleanNotes,
+          status: 'open',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }).catch((err) =>
+          handleFirestoreError(err, OperationType.CREATE, `categoryRequests/${catReqId}`)
+        );
+      }
+
       return nextReq;
     },
     [currentUser, accountType]
   );
 
-  const toggleCategoryRequestStatus = useCallback((id: string) => {
-    setCategoryRequests((prev) =>
-      prev.map((r) =>
-        r.id === id ? { ...r, status: r.status === 'open' ? 'fulfilled' : 'open' } : r
-      )
-    );
-  }, []);
+  const toggleCategoryRequestStatus = useCallback(
+    (id: string) => {
+      const target = categoryRequests.find((r) => r.id === id);
+      if (!target) return;
+      const nextStatus = target.status === 'open' ? 'fulfilled' : 'open';
+      updateDoc(doc(db, 'categoryRequests', id), {
+        status: nextStatus,
+        updatedAt: serverTimestamp(),
+      }).catch((err) =>
+        handleFirestoreError(err, OperationType.UPDATE, `categoryRequests/${id}`)
+      );
+    },
+    [categoryRequests]
+  );
 
   const deleteCategoryRequest = useCallback((id: string) => {
-    setCategoryRequests((prev) => prev.filter((r) => r.id !== id));
+    deleteDoc(doc(db, 'categoryRequests', id)).catch((err) =>
+      handleFirestoreError(err, OperationType.DELETE, `categoryRequests/${id}`)
+    );
   }, []);
 
   const value = useMemo(
     () => ({
       dbLoaded,
+      authReady,
       currentUser,
       accountType,
       userName,
@@ -871,15 +1491,14 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
       authModalReason,
       openAuthModal,
       closeAuthModal,
-      registerAccount,
-      loginAccount,
+      signInWithGoogle,
       signOut,
       setAccountType,
-      items,
+      items: itemsWithPhotos,
       requests,
       orgNeeds,
       addOrgNeed,
-      savedHistory,
+      savedHistory: savedHistoryWithPhotos,
       autoSaveEnabled,
       setAutoSaveEnabled,
       upsertSavedHistory,
@@ -901,6 +1520,7 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       dbLoaded,
+      authReady,
       currentUser,
       accountType,
       userName,
@@ -909,16 +1529,16 @@ export function ReLifeProvider({ children }: { children: React.ReactNode }) {
       authModalReason,
       openAuthModal,
       closeAuthModal,
-      registerAccount,
-      loginAccount,
+      signInWithGoogle,
       signOut,
       setAccountType,
-      items,
+      itemsWithPhotos,
       requests,
       orgNeeds,
       addOrgNeed,
-      savedHistory,
+      savedHistoryWithPhotos,
       autoSaveEnabled,
+      setAutoSaveEnabled,
       upsertSavedHistory,
       deleteSavedHistory,
       categoryRequests,

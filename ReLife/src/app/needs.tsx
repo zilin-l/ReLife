@@ -313,7 +313,7 @@ export default function NeedsScreen() {
                         </Pressable>
                       ) : null}
 
-                      {currentUser && item.publisherEmail === currentUser.email ? (
+                      {currentUser && item.publisherUid === currentUser.id ? (
                         <View style={styles.ownerBar}>
                           <Text style={styles.ownerText}>You posted this donation</Text>
                           <Pressable
@@ -441,26 +441,28 @@ export default function NeedsScreen() {
                         {req.location ? ` · ${req.location}` : ''}
                       </Text>
 
-                      <View style={styles.wantedActions}>
-                        <Pressable
-                          onPress={() => toggleCategoryRequestStatus(req.id)}
-                          style={({ pressed }) => [
-                            styles.outlineSmallBtn,
-                            pressed && styles.pressed,
-                          ]}>
-                          <Text style={styles.outlineSmallBtnText}>
-                            {req.status === 'open' ? 'Mark Fulfilled' : 'Reopen'}
-                          </Text>
-                        </Pressable>
-                        <Pressable
-                          onPress={() => deleteCategoryRequest(req.id)}
-                          style={({ pressed }) => [
-                            styles.dangerSmallBtn,
-                            pressed && styles.pressed,
-                          ]}>
-                          <Text style={styles.dangerSmallBtnText}>Remove</Text>
-                        </Pressable>
-                      </View>
+                      {currentUser && req.requesterUid === currentUser.id ? (
+                        <View style={styles.wantedActions}>
+                          <Pressable
+                            onPress={() => toggleCategoryRequestStatus(req.id)}
+                            style={({ pressed }) => [
+                              styles.outlineSmallBtn,
+                              pressed && styles.pressed,
+                            ]}>
+                            <Text style={styles.outlineSmallBtnText}>
+                              {req.status === 'open' ? 'Mark Fulfilled' : 'Reopen'}
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            onPress={() => deleteCategoryRequest(req.id)}
+                            style={({ pressed }) => [
+                              styles.dangerSmallBtn,
+                              pressed && styles.pressed,
+                            ]}>
+                            <Text style={styles.dangerSmallBtnText}>Remove</Text>
+                          </Pressable>
+                        </View>
+                      ) : null}
                     </View>
                   ))}
                 </View>

@@ -1,0 +1,462 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'name', 'accountType', 'autoSaveEnabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'accountType', 'autoSaveEnabled', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 100
+        && data.accountType in ['user', 'organisation']
+        && data.autoSaveEnabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReportMap(rep) {
+      return rep is map
+        && rep.keys().hasAll([
+          'title', 'category', 'condition', 'recommendedIntent',
+          'isGeneralWaste', 'disposalAdvice', 'description', 'reports'
+        ])
+        && rep.keys().hasOnly([
+          'title', 'category', 'condition', 'recommendedIntent',
+          'isGeneralWaste', 'disposalAdvice', 'description', 'reports'
+        ])
+        && rep.title is string && rep.title.size() >= 1 && rep.title.size() <= 140
+        && rep.category in ['Furniture', 'Electronics', 'Clothing', 'Books', 'Sports & Outdoors', 'Other']
+        && rep.condition in ['Like New', 'Good', 'Fair']
+        && rep.recommendedIntent in ['Reuse', 'Repair', 'Donate', 'Recycle']
+        && rep.isGeneralWaste is bool
+        && rep.disposalAdvice is string && rep.disposalAdvice.size() <= 600
+        && rep.description is string && rep.description.size() <= 1200
+        && rep.reports is map
+        && rep.reports.keys().hasOnly(['Reuse', 'Repair', 'Donate', 'Recycle']);
+    }
+
+    function isValidSavedEntry(data, userId, entryId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'title', 'category', 'condition', 'intent',
+          'location', 'description', 'step', 'savedMode', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'title', 'category', 'condition', 'intent',
+          'location', 'clearByDeadline', 'description', 'report',
+          'step', 'savedMode', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == entryId
+        && isValidId(data.id)
+        && data.ownerUid is string
+        && data.ownerUid == userId
+        && isValidId(data.ownerUid)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 140
+        && data.category in ['Furniture', 'Electronics', 'Clothing', 'Books', 'Sports & Outdoors', 'Other']
+        && data.condition in ['Like New', 'Good', 'Fair']
+        && data.intent in ['Reuse', 'Repair', 'Donate', 'Recycle']
+        && data.location is string
+        && data.location.size() <= 240
+        && (!('clearByDeadline' in data) || (data.clearByDeadline is string && data.clearByDeadline.size() <= 60))
+        && data.description is string
+        && data.description.size() <= 1200
+        && (!('report' in data) || isValidReportMap(data.report))
+        && data.step in ['report', 'form']
+        && data.savedMode in ['auto', 'manual']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidItem(data, itemId) {
+      return data.keys().hasAll([
+          'id', 'title', 'category', 'condition', 'intent', 'location',
+          'description', 'publisherName', 'publisherUid', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'category', 'condition', 'intent', 'location', 'clearByDeadline',
+          'description', 'publisherName', 'publisherUid', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == itemId
+        && isValidId(data.id)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 140
+        && data.category in ['Furniture', 'Electronics', 'Clothing', 'Books', 'Sports & Outdoors', 'Other']
+        && data.condition in ['Like New', 'Good', 'Fair']
+        && data.intent in ['Reuse', 'Repair', 'Donate', 'Recycle']
+        && data.location is string
+        && data.location.size() <= 240
+        && (!('clearByDeadline' in data) || (data.clearByDeadline is string && data.clearByDeadline.size() <= 60))
+        && data.description is string
+        && data.description.size() <= 1200
+        && data.publisherName is string
+        && data.publisherName.size() >= 1
+        && data.publisherName.size() <= 100
+        && data.publisherUid is string
+        && isValidId(data.publisherUid)
+        && data.status in ['available', 'claimed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidItemRequest(data, requestId) {
+      return data.keys().hasAll([
+          'id', 'itemId', 'itemTitle', 'itemOwnerUid', 'requesterUid',
+          'requesterName', 'requesterType', 'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'itemId', 'itemTitle', 'itemOwnerUid', 'requesterUid',
+          'requesterName', 'requesterType', 'message', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == requestId
+        && isValidId(data.id)
+        && data.itemId is string
+        && isValidId(data.itemId)
+        && data.itemTitle is string
+        && data.itemTitle.size() >= 1
+        && data.itemTitle.size() <= 140
+        && data.itemOwnerUid is string
+        && isValidId(data.itemOwnerUid)
+        && data.requesterUid is string
+        && isValidId(data.requesterUid)
+        && data.requesterName is string
+        && data.requesterName.size() >= 1
+        && data.requesterName.size() <= 100
+        && data.requesterType in ['user', 'organisation']
+        && data.message is string
+        && data.message.size() <= 500
+        && data.status in ['pending', 'approved', 'declined', 'cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategoryRequest(data, catReqId) {
+      return data.keys().hasAll([
+          'id', 'requesterUid', 'requesterName', 'requesterType', 'title',
+          'categories', 'specificItems', 'urgency', 'preferredCondition',
+          'location', 'notes', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'requesterUid', 'requesterName', 'requesterType', 'title',
+          'categories', 'specificItems', 'urgency', 'preferredCondition',
+          'location', 'notes', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == catReqId
+        && isValidId(data.id)
+        && data.requesterUid is string
+        && isValidId(data.requesterUid)
+        && data.requesterName is string
+        && data.requesterName.size() >= 1
+        && data.requesterName.size() <= 100
+        && data.requesterType in ['user', 'organisation']
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 140
+        && data.categories is list
+        && data.categories.size() >= 1
+        && data.categories.size() <= 8
+        && data.categories[0] is string
+        && data.categories[0].size() <= 60
+        && data.specificItems is list
+        && data.specificItems.size() <= 20
+        && (data.specificItems.size() == 0 || (data.specificItems[0] is string && data.specificItems[0].size() <= 80))
+        && data.urgency in ['Low', 'Medium', 'High']
+        && data.preferredCondition is string
+        && data.preferredCondition.size() >= 1
+        && data.preferredCondition.size() <= 80
+        && data.location is string
+        && data.location.size() <= 240
+        && data.notes is string
+        && data.notes.size() <= 1000
+        && data.status in ['open', 'fulfilled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrgNeed(data, needId) {
+      return data.keys().hasAll([
+          'id', 'orgUid', 'orgName', 'category', 'needTitle', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orgUid', 'orgName', 'category', 'needTitle', 'notes', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == needId
+        && isValidId(data.id)
+        && data.orgUid is string
+        && isValidId(data.orgUid)
+        && data.orgName is string
+        && data.orgName.size() >= 1
+        && data.orgName.size() <= 100
+        && data.category in ['Furniture', 'Electronics', 'Clothing', 'Books', 'Sports & Outdoors', 'Other']
+        && data.needTitle is string
+        && data.needTitle.size() >= 1
+        && data.needTitle.size() <= 160
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if isSignedIn() && existing().uid == request.auth.uid;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'accountType', 'autoSaveEnabled', 'updatedAt']);
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && docId == 'info' && isOwner(userId);
+        allow list: if isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isOwner(userId)
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isOwner(userId)
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt'])
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow delete: if false;
+      }
+
+      match /savedEntries/{entryId} {
+        allow get: if isValidId(userId) && isValidId(entryId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(entryId)
+          && isOwner(userId)
+          && isValidSavedEntry(incoming(), userId, entryId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(entryId)
+          && isOwner(userId)
+          && isValidSavedEntry(incoming(), userId, entryId)
+          && incoming().id == existing().id
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'category', 'condition', 'intent', 'location',
+            'clearByDeadline', 'description', 'report', 'step', 'savedMode', 'updatedAt'
+          ])
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow delete: if isValidId(userId)
+          && isValidId(entryId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+      }
+    }
+
+    match /items/{itemId} {
+      allow get: if isValidId(itemId)
+        && isSignedIn()
+        && (existing().status == 'available' || existing().publisherUid == request.auth.uid);
+      allow list: if isSignedIn()
+        && (existing().status == 'available' || existing().publisherUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(itemId)
+        && isValidItem(incoming(), itemId)
+        && incoming().publisherUid == request.auth.uid
+        && incoming().status == 'available'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(itemId)
+        && isValidItem(incoming(), itemId)
+        && incoming().id == existing().id
+        && incoming().publisherUid == existing().publisherUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status == 'available'
+        && existing().publisherUid == request.auth.uid
+        && (
+          (incoming().status == 'available' && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'category', 'condition', 'intent', 'location',
+            'clearByDeadline', 'description', 'updatedAt'
+          ]))
+          || (incoming().status == 'claimed' && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'updatedAt'
+          ]))
+        );
+      allow delete: if isSignedIn()
+        && isValidId(itemId)
+        && existing().publisherUid == request.auth.uid;
+    }
+
+    match /requests/{requestId} {
+      allow get: if isValidId(requestId)
+        && isSignedIn()
+        && (existing().requesterUid == request.auth.uid || existing().itemOwnerUid == request.auth.uid);
+      allow list: if isSignedIn()
+        && (existing().requesterUid == request.auth.uid || existing().itemOwnerUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(requestId)
+        && isValidItemRequest(incoming(), requestId)
+        && incoming().requesterUid == request.auth.uid
+        && incoming().requesterUid != incoming().itemOwnerUid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/items/$(incoming().itemId))
+        && get(/databases/$(database)/documents/items/$(incoming().itemId)).data.status == 'available'
+        && get(/databases/$(database)/documents/items/$(incoming().itemId)).data.publisherUid == incoming().itemOwnerUid;
+      allow update: if isSignedIn()
+        && isValidId(requestId)
+        && isValidItemRequest(incoming(), requestId)
+        && incoming().id == existing().id
+        && incoming().itemId == existing().itemId
+        && incoming().itemOwnerUid == existing().itemOwnerUid
+        && incoming().requesterUid == existing().requesterUid
+        && incoming().requesterName == existing().requesterName
+        && incoming().requesterType == existing().requesterType
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status == 'pending'
+        && (
+          (existing().requesterUid == request.auth.uid
+            && incoming().status == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['message', 'updatedAt']))
+          || (existing().requesterUid == request.auth.uid
+            && incoming().status == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          || (existing().itemOwnerUid == request.auth.uid
+            && incoming().status == 'approved'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && getAfter(/databases/$(database)/documents/items/$(existing().itemId)).data.status == 'claimed')
+          || (existing().itemOwnerUid == request.auth.uid
+            && incoming().status == 'declined'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          || (existing().itemOwnerUid == request.auth.uid
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['itemTitle', 'updatedAt']))
+        );
+      allow delete: if isSignedIn()
+        && isValidId(requestId)
+        && (existing().requesterUid == request.auth.uid || existing().itemOwnerUid == request.auth.uid);
+    }
+
+    match /categoryRequests/{catReqId} {
+      allow get: if isValidId(catReqId)
+        && isSignedIn()
+        && (existing().status == 'open' || existing().requesterUid == request.auth.uid);
+      allow list: if isSignedIn()
+        && (existing().status == 'open' || existing().requesterUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(catReqId)
+        && isValidCategoryRequest(incoming(), catReqId)
+        && incoming().requesterUid == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(catReqId)
+        && isValidCategoryRequest(incoming(), catReqId)
+        && incoming().id == existing().id
+        && incoming().requesterUid == existing().requesterUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().requesterUid == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isSignedIn()
+        && isValidId(catReqId)
+        && existing().requesterUid == request.auth.uid;
+    }
+
+    match /orgNeeds/{needId} {
+      allow get: if isValidId(needId)
+        && isSignedIn()
+        && (existing().isPublic == true || existing().orgUid == request.auth.uid);
+      allow list: if isSignedIn()
+        && (existing().isPublic == true || existing().orgUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(needId)
+        && isValidOrgNeed(incoming(), needId)
+        && incoming().orgUid == request.auth.uid
+        && incoming().isPublic == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(needId)
+        && isValidOrgNeed(incoming(), needId)
+        && incoming().id == existing().id
+        && incoming().orgUid == existing().orgUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().orgUid == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['needTitle', 'notes', 'isPublic', 'updatedAt']);
+      allow delete: if isSignedIn()
+        && isValidId(needId)
+        && existing().orgUid == request.auth.uid;
+    }
+  }
+}

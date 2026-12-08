@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { useState } from 'react';
 import {
+  ActivityIndicator,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -16,16 +17,6 @@ import {
 import { Fonts, Palette } from '@/constants/theme';
 import { AccountType, useReLifeStore } from '@/context/relife-store';
 
-function getPasswordChecks(pw: string) {
-  return [
-    { label: 'At least 12 characters', met: pw.length >= 12 },
-    { label: 'Uppercase letter (A-Z)', met: /[A-Z]/.test(pw) },
-    { label: 'Lowercase letter (a-z)', met: /[a-z]/.test(pw) },
-    { label: 'Number (0-9)', met: /[0-9]/.test(pw) },
-    { label: 'Special symbol (!@#$...)', met: /[^A-Za-z0-9]/.test(pw) },
-  ];
-}
-
 function AuthModalForm({
   initialAccountType,
   reason,
@@ -35,61 +26,26 @@ function AuthModalForm({
   reason: string | null;
   onClose: () => void;
 }) {
-  const { registerAccount, loginAccount } = useReLifeStore();
-  const [mode, setMode] = useState<'signup' | 'login'>('signup');
+  const { signInWithGoogle } = useReLifeStore();
   const [accountType, setAccountType] = useState<AccountType>(initialAccountType);
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const passwordChecks = getPasswordChecks(password);
-  const passwordValid = passwordChecks.every((rule) => rule.met);
-
-  const handleSubmit = () => {
-    if (!email.trim() || !email.includes('@')) {
-      setError('Please enter a valid email address.');
-      return;
-    }
-
-    if (mode === 'signup') {
-      if (!name.trim()) {
-        setError(
-          accountType === 'organisation'
-            ? 'Please enter your organisation name.'
-            : 'Please enter your name.'
-        );
-        return;
-      }
-      if (!passwordValid) {
-        const missing = passwordChecks
-          .filter((rule) => !rule.met)
-          .map((rule) => rule.label.toLowerCase());
-        setError(`Password needs: ${missing.join(', ')}.`);
-        return;
-      }
-
-      const res = registerAccount({ name, email, password, accountType });
+  const handleGoogleSignIn = async () => {
+    setError(null);
+    setSubmitting(true);
+    try {
+      const res = await signInWithGoogle({
+        accountType,
+        customName: name.trim() || undefined,
+      });
       if (!res.ok) {
         setError(res.error);
-        return;
       }
-      setError(null);
-      return;
+    } finally {
+      setSubmitting(false);
     }
-
-    if (!password) {
-      setError('Please enter your password.');
-      return;
-    }
-
-    const res = loginAccount({ email, password });
-    if (!res.ok) {
-      setError(res.error);
-      return;
-    }
-    setError(null);
   };
 
   return (
@@ -99,7 +55,8 @@ function AuthModalForm({
           <Image
             source={require('@/assets/images/Logo.jpg')}
             style={styles.brandLogo}
-            contentFit="contain"
+            contentFit="cover"
+            contentPosition="center"
           />
         </View>
         <Pressable
@@ -117,91 +74,88 @@ function AuthModalForm({
         </View>
       ) : null}
 
-      <Text style={styles.title}>
-        {mode === 'signup' ? 'Create an account' : 'Log in to ReLife'}
+      <Text style={styles.title}>Sign in to ReLife</Text>
+      <Text style={styles.subtitle}>
+        Continue with Google to save your listings, drafts, AI reports, and requests across
+        sessions.
       </Text>
 
-      <View style={styles.segmentRow}>
-        <Pressable
-          onPress={() => {
-            setMode('signup');
-            setError(null);
-          }}
-          style={[styles.segmentBtn, mode === 'signup' && styles.segmentBtnActive]}>
-          <Text
-            style={[styles.segmentText, mode === 'signup' && styles.segmentTextActive]}>
-            Sign up
-          </Text>
-        </Pressable>
-        <Pressable
-          onPress={() => {
-            setMode('login');
-            setError(null);
-          }}
-          style={[styles.segmentBtn, mode === 'login' && styles.segmentBtnActive]}>
-          <Text
-            style={[styles.segmentText, mode === 'login' && styles.segmentTextActive]}>
-            Log in
-          </Text>
-        </Pressable>
+      <View style={styles.field}>
+        <Text style={styles.label}>Account type</Text>
+        <View style={styles.typeGrid}>
+          <Pressable
+            onPress={() => setAccountType('user')}
+            style={[
+              styles.typeCard,
+              accountType === 'user' && styles.typeCardActive,
+            ]}>
+            <View style={styles.typeCardHeader}>
+              <Ionicons
+                name="person-outline"
+                size={18}
+                color={accountType === 'user' ? Palette.seaweed : Palette.muted}
+              />
+              <Text
+                style={[
+                  styles.typeTitle,
+                  accountType === 'user' && styles.typeTitleActive,
+                ]}>
+                Individual
+              </Text>
+            </View>
+            <Text style={styles.typeDesc}>
+              Share items to reuse, repair, or donate to organisations
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => setAccountType('organisation')}
+            style={[
+              styles.typeCard,
+              accountType === 'organisation' && styles.typeCardActive,
+            ]}>
+            <View style={styles.typeCardHeader}>
+              <Ionicons
+                name="business-outline"
+                size={18}
+                color={accountType === 'organisation' ? Palette.seaweed : Palette.muted}
+              />
+              <Text
+                style={[
+                  styles.typeTitle,
+                  accountType === 'organisation' && styles.typeTitleActive,
+                ]}>
+                Organisation
+              </Text>
+            </View>
+            <Text style={styles.typeDesc}>
+              Orphanage, shelter, or group requesting needed items
+            </Text>
+          </Pressable>
+        </View>
       </View>
 
-      {mode === 'signup' ? (
-        <View style={styles.field}>
-          <Text style={styles.label}>Account type</Text>
-          <View style={styles.typeGrid}>
-            <Pressable
-              onPress={() => setAccountType('user')}
-              style={[
-                styles.typeCard,
-                accountType === 'user' && styles.typeCardActive,
-              ]}>
-              <View style={styles.typeCardHeader}>
-                <Ionicons
-                  name="person-outline"
-                  size={18}
-                  color={accountType === 'user' ? Palette.seaweed : Palette.muted}
-                />
-                <Text
-                  style={[
-                    styles.typeTitle,
-                    accountType === 'user' && styles.typeTitleActive,
-                  ]}>
-                  Individual
-                </Text>
-              </View>
-              <Text style={styles.typeDesc}>
-                Share items to reuse, repair, or donate to organisations
-              </Text>
-            </Pressable>
-
-            <Pressable
-              onPress={() => setAccountType('organisation')}
-              style={[
-                styles.typeCard,
-                accountType === 'organisation' && styles.typeCardActive,
-              ]}>
-              <View style={styles.typeCardHeader}>
-                <Ionicons
-                  name="business-outline"
-                  size={18}
-                  color={accountType === 'organisation' ? Palette.seaweed : Palette.muted}
-                />
-                <Text
-                  style={[
-                    styles.typeTitle,
-                    accountType === 'organisation' && styles.typeTitleActive,
-                  ]}>
-                  Organisation
-                </Text>
-              </View>
-              <Text style={styles.typeDesc}>
-                Orphanage, shelter, or group requesting needed items
-              </Text>
-            </Pressable>
-          </View>
-        </View>
-      ) : null}
+      <View style={styles.field}>
+        <Text style={styles.label}>
+          {accountType === 'organisation'
+            ? 'Organisation Name (Optional)'
+            : 'Display Name (Optional)'}
+        </Text>
+        <TextInput
+          value={name}
+          onChangeText={(v) => {
+            setName(v);
+            if (error) setError(null);
+          }}
+          placeholder={
+            accountType === 'organisation'
+              ? 'e.g., Hope Children Shelter'
+              : 'Uses your Google name if left blank'
+          }
+          placeholderTextColor={Palette.muted}
+          style={styles.input}
+        />
+      </View>
 
       {error ? (
         <View style={styles.errorBox}>
@@ -209,97 +163,23 @@ function AuthModalForm({
         </View>
       ) : null}
 
-      {mode === 'signup' ? (
-        <View style={styles.field}>
-          <Text style={styles.label}>
-            {accountType === 'organisation' ? 'Organisation Name *' : 'Your Name *'}
-          </Text>
-          <TextInput
-            value={name}
-            onChangeText={(v) => {
-              setName(v);
-              if (error) setError(null);
-            }}
-            placeholder={
-              accountType === 'organisation'
-                ? 'e.g., Hope Children Shelter'
-                : 'e.g., Alex Tan'
-            }
-            placeholderTextColor={Palette.muted}
-            style={styles.input}
-          />
-        </View>
-      ) : null}
-
-      <View style={styles.field}>
-        <Text style={styles.label}>Email *</Text>
-        <TextInput
-          value={email}
-          onChangeText={(v) => {
-            setEmail(v);
-            if (error) setError(null);
-          }}
-          placeholder="you@example.com"
-          placeholderTextColor={Palette.muted}
-          autoCapitalize="none"
-          keyboardType="email-address"
-          style={styles.input}
-        />
-      </View>
-
-      <View style={styles.field}>
-        <Text style={styles.label}>Password *</Text>
-        <View style={styles.passwordRow}>
-          <TextInput
-            value={password}
-            onChangeText={(v) => {
-              setPassword(v);
-              if (error) setError(null);
-            }}
-            placeholder="Min 12 chars, A-z, 0-9, symbol"
-            placeholderTextColor={Palette.muted}
-            secureTextEntry={!showPassword}
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={styles.passwordInput}
-          />
-          <Pressable
-            onPress={() => setShowPassword((prev) => !prev)}
-            accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
-            style={({ pressed }) => [styles.eyeBtn, pressed && styles.pressed]}>
-            <Ionicons
-              name={showPassword ? 'eye-off-outline' : 'eye-outline'}
-              size={20}
-              color={Palette.muted}
-            />
-          </Pressable>
-        </View>
-
-        {mode === 'signup' ? (
-          <View style={styles.rulesList}>
-            {passwordChecks.map((rule) => (
-              <View key={rule.label} style={styles.ruleItem}>
-                <Ionicons
-                  name={rule.met ? 'checkmark-circle' : 'ellipse-outline'}
-                  size={14}
-                  color={rule.met ? Palette.seaweed : Palette.muted}
-                />
-                <Text style={[styles.ruleText, rule.met && styles.ruleTextMet]}>
-                  {rule.label}
-                </Text>
-              </View>
-            ))}
-          </View>
-        ) : null}
-      </View>
-
       <Pressable
-        onPress={handleSubmit}
-        style={({ pressed }) => [styles.submitBtn, pressed && styles.pressed]}>
+        onPress={handleGoogleSignIn}
+        disabled={submitting}
+        style={({ pressed }) => [
+          styles.submitBtn,
+          submitting && { opacity: 0.7 },
+          pressed && styles.pressed,
+        ]}>
+        {submitting ? (
+          <ActivityIndicator size="small" color={Palette.white} />
+        ) : (
+          <Ionicons name="logo-google" size={18} color={Palette.white} />
+        )}
         <Text style={styles.submitBtnText}>
-          {mode === 'signup'
-            ? `Sign up as ${accountType === 'organisation' ? 'Organisation' : 'Individual'}`
-            : 'Log in & Continue'}
+          {submitting
+            ? 'Signing in...'
+            : `Continue with Google (${accountType === 'organisation' ? 'Organisation' : 'Individual'})`}
         </Text>
       </Pressable>
     </View>
@@ -375,8 +255,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   brandLogo: {
-    width: 96,
-    height: 38,
+    width: 152,
+    height: 55,
     borderRadius: 8,
   },
   closeBtn: {
@@ -410,31 +290,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: Palette.ink,
   },
-  segmentRow: {
-    flexDirection: 'row',
-    backgroundColor: Palette.surfaceTint,
-    borderWidth: 1,
-    borderColor: Palette.border,
-    borderRadius: 999,
-    padding: 4,
-    gap: 4,
-  },
-  segmentBtn: {
-    flex: 1,
-    paddingVertical: 9,
-    borderRadius: 999,
-    alignItems: 'center',
-  },
-  segmentBtnActive: {
-    backgroundColor: Palette.seaweed,
-  },
-  segmentText: {
-    fontSize: 14,
-    fontWeight: '600',
+  subtitle: {
+    fontSize: 13,
+    lineHeight: 19,
     color: Palette.muted,
-  },
-  segmentTextActive: {
-    color: Palette.white,
+    marginTop: -6,
   },
   field: {
     gap: 6,
@@ -499,56 +359,14 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: Palette.ink,
   },
-  passwordRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: Palette.surfaceTint,
-    borderWidth: 1,
-    borderColor: Palette.border,
-    borderRadius: 10,
-    paddingLeft: 13,
-    paddingRight: 6,
-  },
-  passwordInput: {
-    flex: 1,
-    paddingVertical: 10,
-    fontSize: 15,
-    color: Palette.ink,
-  },
-  eyeBtn: {
-    padding: 8,
-  },
-  rulesList: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginTop: 4,
-  },
-  ruleItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    backgroundColor: Palette.surfaceTint,
-    borderWidth: 1,
-    borderColor: Palette.border,
-  },
-  ruleText: {
-    fontSize: 11,
-    color: Palette.muted,
-    fontWeight: '500',
-  },
-  ruleTextMet: {
-    color: Palette.ink,
-    fontWeight: '600',
-  },
   submitBtn: {
+    flexDirection: 'row',
+    gap: 8,
     backgroundColor: Palette.seaweed,
     paddingVertical: 14,
     borderRadius: 999,
     alignItems: 'center',
+    justifyContent: 'center',
     marginTop: 2,
   },
   submitBtnText: {

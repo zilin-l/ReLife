@@ -183,7 +183,6 @@ export default function AICallScreen() {
   // Call timer
   useEffect(() => {
     if (!inCall) {
-      setCallSeconds(0);
       return;
     }
     const timer = setInterval(() => {
@@ -220,6 +219,7 @@ export default function AICallScreen() {
     }
     setCallError(null);
     setAssessment(null);
+    setCallSeconds(0);
     setInCall(true);
     speakText(
       'Hi! I am ReLife AI. Point your camera at any item and tap Scan Now, or ask me a question.'
@@ -230,6 +230,7 @@ export default function AICallScreen() {
     Speech.stop();
     setSpeaking(false);
     setInCall(false);
+    setCallSeconds(0);
     setAnalysing(false);
     isAnalysingRef.current = false;
   };

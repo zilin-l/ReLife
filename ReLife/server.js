@@ -8,12 +8,14 @@ try {
   const dotenv = require('dotenv');
   dotenv.config({ path: path.join(__dirname, '.env.local') });
   dotenv.config({ path: path.join(__dirname, '.env') });
+  dotenv.config({ path: path.join(__dirname, '..', '.env.local') });
+  dotenv.config({ path: path.join(__dirname, '..', '.env') });
 } catch {
   // Ignore if dotenv is unavailable
 }
 
 const app = express();
-const PORT = Number(process.env.PORT) || 8080;
+const PORT = Number(process.env.PORT) || 3000;
 const DIST_DIR = path.join(__dirname, 'dist');
 const INDEX_HTML = path.join(DIST_DIR, 'index.html');
 

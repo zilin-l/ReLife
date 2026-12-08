@@ -3,6 +3,7 @@ import { StatusBar } from 'expo-status-bar';
 
 import AppTabs from '@/components/app-tabs';
 import { AuthModal } from '@/components/auth-modal';
+import { FirebaseErrorBoundary } from '@/components/firebase-error-boundary';
 import { Palette } from '@/constants/theme';
 import { ReLifeProvider } from '@/context/relife-store';
 
@@ -21,11 +22,13 @@ const ReLifeNavTheme = {
 export default function RootLayout() {
   return (
     <ThemeProvider value={ReLifeNavTheme}>
-      <ReLifeProvider>
-        <StatusBar style="dark" />
-        <AppTabs />
-        <AuthModal />
-      </ReLifeProvider>
+      <FirebaseErrorBoundary>
+        <ReLifeProvider>
+          <StatusBar style="dark" />
+          <AppTabs />
+          <AuthModal />
+        </ReLifeProvider>
+      </FirebaseErrorBoundary>
     </ThemeProvider>
   );
 }

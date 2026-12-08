@@ -2,10 +2,12 @@
   "name": "relife",
   "version": "1.0.0",
   "description": "ReLife - Item publishing and requesting web app",
-  "main": "src/server.js",
+  "main": "ReLife/server.js",
   "scripts": {
-    "start": "node src/server.js",
-    "dev": "node --watch src/server.js"
+    "build": "(test -f firebase-applet-config.json && cp firebase-applet-config.json ReLife/firebase-applet-config.json || true) && (test -d ReLife/node_modules || npm --prefix ReLife install --no-audit --no-fund) && npm --prefix ReLife run build:web",
+    "start": "node ReLife/server.js",
+    "dev": "(test -f ReLife/dist/index.html || npm run build) && node ReLife/server.js",
+    "lint": "npm --prefix ReLife run lint"
   },
   "dependencies": {
     "@expo/metro-runtime": "~58.0.18",
