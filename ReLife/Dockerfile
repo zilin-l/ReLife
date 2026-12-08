@@ -6,7 +6,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 
-COPY app.json tsconfig.json ./
+COPY app.json tsconfig.json firebase-applet-config.json ./
 COPY assets ./assets
 COPY src ./src
 

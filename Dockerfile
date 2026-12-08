@@ -6,7 +6,7 @@ WORKDIR /app
 COPY ReLife/package.json ReLife/package-lock.json ./
 RUN npm ci
 
-COPY ReLife/app.json ReLife/tsconfig.json ./
+COPY ReLife/app.json ReLife/tsconfig.json ReLife/firebase-applet-config.json ./
 COPY ReLife/assets ./assets
 COPY ReLife/src ./src
 
