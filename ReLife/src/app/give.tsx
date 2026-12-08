@@ -31,8 +31,8 @@ import {
 import {
   ALL_INTENTS,
   analyseItemPhoto,
-  extractBase64FromUri,
   ItemAnalysisResult,
+  prepareImageForGemini,
 } from '@/services/gemini-analyser';
 import { openInGoogleMaps } from '@/utils/maps';
 
@@ -241,18 +241,21 @@ export default function GiveScreen() {
   };
 
   const processSelectedAsset = async (asset: ImagePicker.ImagePickerAsset) => {
-    const mime = asset.mimeType || 'image/jpeg';
     setPhotoUri(asset.uri);
-    setPhotoMimeType(mime);
+    const prepared = await prepareImageForGemini({
+      uri: asset.uri,
+      base64: asset.base64,
+      mimeType: asset.mimeType || 'image/jpeg',
+    });
 
-    const b64 = asset.base64 || (await extractBase64FromUri(asset.uri));
-    if (!b64) {
-      setError('Photo loaded, but could not read image data for analysis.');
+    if (!prepared) {
+      setError('Photo loaded, but could not read valid image data for analysis.');
       return;
     }
 
-    setPhotoBase64(b64);
-    await runGeminiAnalysis(b64, mime);
+    setPhotoMimeType(prepared.mimeType);
+    setPhotoBase64(prepared.base64);
+    await runGeminiAnalysis(prepared.base64, prepared.mimeType);
   };
 
   const handleSnapPhoto = async () => {

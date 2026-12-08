@@ -103,6 +103,124 @@ function extractTextFromInteraction(payload: unknown): string | null {
   return null;
 }
 
+function cleanBase64Payload(
+  raw: string | null | undefined,
+  fallbackMime = 'image/jpeg'
+): { base64: string; mimeType: string } | null {
+  if (!raw || typeof raw !== 'string') return null;
+  let str = raw.trim();
+  let mimeType = fallbackMime || 'image/jpeg';
+
+  const dataUrlMatch = /^data:([^;]+);base64,(.*)$/is.exec(str);
+  if (dataUrlMatch) {
+    const extractedMime = dataUrlMatch[1].trim().toLowerCase();
+    if (/^image\/[a-z0-9.+-]+$/i.test(extractedMime)) {
+      mimeType = extractedMime;
+    }
+    str = dataUrlMatch[2];
+  }
+
+  str = str.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+  const remainder = str.length % 4;
+  if (remainder === 1) return null;
+  if (remainder > 0) {
+    str += '='.repeat(4 - remainder);
+  }
+
+  if (!str || str.length < 32 || !/^[A-Za-z0-9+/]+={0,2}$/.test(str)) {
+    return null;
+  }
+
+  const normalizedMime = /^image\/[a-z0-9.+-]+$/i.test(mimeType)
+    ? mimeType.toLowerCase()
+    : 'image/jpeg';
+
+  return { base64: str, mimeType: normalizedMime };
+}
+
+async function reencodeWebImageToJpeg(
+  src: string
+): Promise<{ base64: string; mimeType: string } | null> {
+  if (
+    Platform.OS !== 'web' ||
+    typeof document === 'undefined' ||
+    typeof window === 'undefined' ||
+    !src
+  ) {
+    return null;
+  }
+
+  return new Promise((resolve) => {
+    const img = new window.Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          resolve(null);
+          return;
+        }
+        const maxDim = 1440;
+        const scale = Math.min(1, maxDim / Math.max(w, h));
+        const targetW = Math.max(1, Math.round(w * scale));
+        const targetH = Math.max(1, Math.round(h * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        resolve(cleanBase64Payload(dataUrl, 'image/jpeg'));
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+export async function prepareImageForGemini({
+  uri,
+  base64,
+  mimeType = 'image/jpeg',
+}: {
+  uri?: string | null;
+  base64?: string | null;
+  mimeType?: string | null;
+}): Promise<{ base64: string; mimeType: string } | null> {
+  const safeMime = mimeType || 'image/jpeg';
+  const initialClean = cleanBase64Payload(base64, safeMime);
+
+  if (Platform.OS === 'web') {
+    const webSrc =
+      uri || (initialClean ? `data:${initialClean.mimeType};base64,${initialClean.base64}` : '');
+    if (webSrc) {
+      const reencoded = await reencodeWebImageToJpeg(webSrc);
+      if (reencoded) {
+        return reencoded;
+      }
+    }
+  }
+
+  if (initialClean) {
+    return initialClean;
+  }
+
+  if (uri) {
+    const extracted = await extractBase64FromUri(uri);
+    return cleanBase64Payload(extracted, safeMime);
+  }
+
+  return null;
+}
+
 async function callDirectGemini({
   apiKey,
   prompt,
@@ -116,37 +234,54 @@ async function callDirectGemini({
   mimeType: string;
   schema: Record<string, unknown>;
 }): Promise<unknown> {
-  const response = await fetch(geminiSpec.interactionsEndpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
-      'Api-Revision': geminiSpec.apiRevision,
-    },
-    body: JSON.stringify({
-      model: geminiSpec.model,
-      input: [
-        { type: 'text', text: prompt },
-        {
-          type: 'image',
-          data: base64,
-          mime_type: mimeType,
-        },
-      ],
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema,
-      },
-    }),
-  });
+  const modelsToTry = [geminiSpec.model || 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  let lastError: Error | null = null;
 
-  const payload = await response.json().catch(() => null);
-  if (!response.ok) {
+  for (const model of modelsToTry) {
+    const response = await fetch(geminiSpec.interactionsEndpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+        'Api-Revision': geminiSpec.apiRevision,
+      },
+      body: JSON.stringify({
+        model,
+        input: [
+          { type: 'text', text: prompt },
+          {
+            type: 'image',
+            data: base64,
+            mime_type: mimeType,
+          },
+        ],
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema,
+        },
+      }),
+    });
+
+    const payload = await response.json().catch(() => null);
+    if (response.ok) {
+      return payload;
+    }
+
     const { message } = extractErrorDetails(payload);
-    throw new Error(message || `Gemini API request failed (${response.status})`);
+    const errMsg = message || `Gemini API request failed (${response.status})`;
+    lastError = new Error(errMsg);
+
+    const isDemand =
+      response.status === 429 ||
+      response.status === 503 ||
+      /high demand|overloaded|unavailable|resource_exhausted/i.test(errMsg);
+    if (!isDemand) {
+      throw lastError;
+    }
   }
-  return payload;
+
+  throw lastError ?? new Error('Gemini AI is currently experiencing high demand.');
 }
 
 class ProxyResponseError extends Error {}
@@ -168,6 +303,15 @@ async function requestGeminiInteraction({
   mimeType: string;
   missingKeyErrorCode?: string;
 }): Promise<unknown> {
+  const cleaned = cleanBase64Payload(base64, mimeType);
+  if (!cleaned) {
+    throw new Error('Image data is invalid or corrupted. Please choose or snap another photo.');
+  }
+  const normalizedBody = {
+    ...proxyBody,
+    base64: cleaned.base64,
+    mimeType: cleaned.mimeType,
+  };
   const clientApiKey = (process.env.EXPO_PUBLIC_GEMINI_API_KEY || '').trim();
   const configuredApiBase = (process.env.EXPO_PUBLIC_API_BASE_URL || '').trim().replace(/\/+$/, '');
   const shouldUseProxy = Platform.OS === 'web' || Boolean(configuredApiBase);
@@ -178,7 +322,7 @@ async function requestGeminiInteraction({
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(proxyBody),
+        body: JSON.stringify(normalizedBody),
       });
 
       const contentType = response.headers.get('content-type') || '';
@@ -193,8 +337,8 @@ async function requestGeminiInteraction({
             return callDirectGemini({
               apiKey: clientApiKey,
               prompt: directPrompt,
-              base64,
-              mimeType,
+              base64: cleaned.base64,
+              mimeType: cleaned.mimeType,
               schema: directSchema,
             });
           }
@@ -227,8 +371,8 @@ async function requestGeminiInteraction({
   return callDirectGemini({
     apiKey: clientApiKey,
     prompt: directPrompt,
-    base64,
-    mimeType,
+    base64: cleaned.base64,
+    mimeType: cleaned.mimeType,
     schema: directSchema,
   });
 }

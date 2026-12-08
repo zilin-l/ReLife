@@ -23,6 +23,7 @@ import {
   analyseLiveVideoFrame,
   LiveCallAssessment,
   LiveVerdict,
+  prepareImageForGemini,
 } from '@/services/gemini-analyser';
 
 const QUICK_QUESTIONS = [
@@ -141,13 +142,19 @@ export default function AICallScreen() {
           shutterSound: false,
         });
 
-        if (!photo?.base64) {
-          throw new Error('Could not capture a camera frame. Please try again.');
+        const prepared = await prepareImageForGemini({
+          uri: photo?.uri,
+          base64: photo?.base64,
+          mimeType: 'image/jpeg',
+        });
+
+        if (!prepared) {
+          throw new Error('Could not capture a valid camera frame. Please try again.');
         }
 
         const result = await analyseLiveVideoFrame({
-          base64: photo.base64,
-          mimeType: 'image/jpeg',
+          base64: prepared.base64,
+          mimeType: prepared.mimeType,
           userQuestion: customQuestion,
         });
 
